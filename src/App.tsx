@@ -1,0 +1,33 @@
+import type { ComponentType } from "react";
+import { Sidebar } from "./components/Sidebar";
+import { DashboardScreen } from "./screens/DashboardScreen";
+import { ProgramsScreen } from "./screens/ProgramsScreen";
+import { SystemCleanupScreen } from "./screens/SystemCleanupScreen";
+import { DeveloperScreen } from "./screens/DeveloperScreen";
+import { ReportScreen } from "./screens/ReportScreen";
+import { useCurrentView } from "./state/useCurrentView";
+import type { ViewId } from "./state/navigation";
+import "./App.css";
+
+const SCREENS: Record<ViewId, ComponentType> = {
+  dashboard: DashboardScreen,
+  programas: ProgramsScreen,
+  sistema: SystemCleanupScreen,
+  developer: DeveloperScreen,
+  relatorio: ReportScreen,
+};
+
+function App() {
+  const { current, setCurrent } = useCurrentView();
+  const ActiveScreen = SCREENS[current];
+  return (
+    <div className="app">
+      <Sidebar current={current} onNavigate={setCurrent} />
+      <main>
+        <ActiveScreen />
+      </main>
+    </div>
+  );
+}
+
+export default App;
