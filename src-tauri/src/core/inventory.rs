@@ -18,6 +18,8 @@ pub struct InstalledProgram {
     pub install_date: Option<String>,
     /// Comando oficial de desinstalação — lido já para a etapa 4.
     pub uninstall_string: Option<String>,
+    /// Desinstalação silenciosa, quando o registo a tiver (etapa 4).
+    pub quiet_uninstall_string: Option<String>,
 }
 
 /// Valores crus de uma chave `Uninstall`, tal como o registo os devolve.
@@ -29,6 +31,7 @@ pub struct RawEntry {
     pub install_date: Option<String>,
     pub system_component: bool,
     pub uninstall_string: Option<String>,
+    pub quiet_uninstall_string: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,8 +41,8 @@ pub enum InventoryError {
     Io,
 }
 
-const UNINSTALL_PATH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-const UNINSTALL_PATH_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+pub const UNINSTALL_PATH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+pub const UNINSTALL_PATH_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// Lê as chaves de desinstalação da máquina (64 e 32 bits) e do utilizador.
 /// Uma raiz ilegível não invalida as restantes; só quando nenhuma raiz é
@@ -92,6 +95,7 @@ fn read_entry(key: &RegKey) -> RawEntry {
         install_date: text("InstallDate"),
         system_component: key.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1,
         uninstall_string: text("UninstallString"),
+        quiet_uninstall_string: text("QuietUninstallString"),
     }
 }
 
@@ -108,6 +112,7 @@ pub fn entry_to_program(raw: &RawEntry) -> Option<InstalledProgram> {
         version: clean(raw.version.as_deref()),
         install_date: normalize_install_date(raw.install_date.as_deref()),
         uninstall_string: clean(raw.uninstall_string.as_deref()),
+        quiet_uninstall_string: clean(raw.quiet_uninstall_string.as_deref()),
     })
 }
 
@@ -180,6 +185,7 @@ mod tests {
             install_date: Some("20261217".into()),
             system_component: false,
             uninstall_string: Some(r"C:\Program Files\BleachBit\unins000.exe".into()),
+            quiet_uninstall_string: None,
         };
 
         let program = entry_to_program(&raw).unwrap();
@@ -268,6 +274,7 @@ mod tests {
                 install_date: Some("20260320".into()),
                 system_component: false,
                 uninstall_string: Some("unins000.exe".into()),
+                quiet_uninstall_string: None,
             })
             .collect();
 

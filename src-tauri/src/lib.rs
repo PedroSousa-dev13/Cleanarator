@@ -9,6 +9,9 @@ pub fn run() {
             commands::scan::scan_items,
             commands::delete::delete_items,
             commands::inventory::list_installed_programs,
+            commands::uninstall::uninstall_program,
+            commands::uninstall::detect_residuals,
+            commands::uninstall::delete_registry_residuals,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

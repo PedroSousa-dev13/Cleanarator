@@ -1,4 +1,11 @@
-import type { DeleteStatus, InventoryErrorCode, ScanErrorCode } from "../api";
+import type {
+  DeleteStatus,
+  InventoryErrorCode,
+  ScanErrorCode,
+  UninstallStatus,
+  ResidualType,
+  UninstallPhase,
+} from "../api";
 
 // PT-PT por chave (proposta da arquitetura, secção 5). Os códigos vêm do Rust
 // e são mapeados aqui — nada de texto do sistema em inglês na interface.
@@ -43,4 +50,50 @@ export const SCAN_ERROR_MESSAGES: Record<ScanErrorCode, string> = {
   notADirectory: "O caminho não é uma pasta.",
   accessDenied: "Sem permissão para ler esta pasta.",
   io: "Não foi possível ler o caminho.",
+};
+
+// Etapa 4: Desinstalação e resíduos (FR-02, FR-03)
+
+export const UNINSTALL_STATUS_MESSAGES: Record<UninstallStatus, string> = {
+  success: "Desinstalação concluída com sucesso.",
+  failed: "Desinstalação falhou.",
+  noUninstallString: "Nenhuma string de desinstalação disponível.",
+  userCancelled: "Desinstalação cancelada pelo utilizador.",
+};
+
+export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
+  programFilesFolder: "Pasta em Program Files",
+  programFiles86Folder: "Pasta em Program Files (x86)",
+  localAppDataFolder: "Pasta em AppData\\Local",
+  roamingAppDataFolder: "Pasta em AppData\\Roaming",
+  registryUninstallKey: "Chave de registo órfã",
+};
+
+export const UNINSTALL_PHASE_LABELS: Record<UninstallPhase, string> = {
+  starting: "A iniciar...",
+  running: "A executar desinstalador...",
+  detectingResiduals: "A detetar resíduos...",
+  complete: "Concluído",
+};
+
+export const UNINSTALL_MESSAGES = {
+  loading: "A carregar programas...",
+  uninstallButton: "Desinstalar",
+  findResidualsButton: "Procurar resíduos",
+  running: "A executar desinstalador oficial...",
+  uninstallSuccess: "Desinstalação concluída com sucesso.",
+  uninstallFailed: "Desinstalação falhou. Consulte o relatório para mais detalhes.",
+  noUninstallString: "Este programa não tem um desinstalador oficial configurado.",
+  detectingResiduals: "A detetar resíduos...",
+  noResiduals: "Nenhum resíduo detetado.",
+  residualsFound: "Resíduos detetados:",
+  deleteSelected: "Apagar selecionados",
+  cancel: "Cancelar",
+  delete: "Apagar",
+  deleting: "A apagar...",
+  done: "Concluído",
+  programStateLoading: "A carregar...",
+  programStateUninstalling: "A desinstalar...",
+  programStateResiduals: "Resíduos:",
+  programStateNoUninstall: "Sem desinstalador",
 };
