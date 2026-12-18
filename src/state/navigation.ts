@@ -28,7 +28,7 @@ export const VIEWS: Record<ViewId, View> = {
   programas: {
     label: "Programas Instalados",
     lede: "Desinstala com remoção de resíduos, como no Revo Uninstaller.",
-    empty: "A lista de programas instalados aparece aqui na etapa 3.",
+    empty: "Nenhum programa encontrado no registo do Windows.",
   },
   sistema: {
     label: "Limpeza do Sistema",

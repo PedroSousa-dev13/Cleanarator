@@ -8,6 +8,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::scan::scan_items,
             commands::delete::delete_items,
+            commands::inventory::list_installed_programs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

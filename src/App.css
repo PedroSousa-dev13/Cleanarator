@@ -114,6 +114,110 @@ main {
   color: var(--dim);
 }
 
+.panel.loading {
+  color: var(--dim);
+}
+
+.panel.error {
+  border-color: var(--danger);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.toolbar .count {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.field > span {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.field input {
+  min-height: 40px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--txt);
+  font: inherit;
+  padding: 0 12px;
+}
+
+.field input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+.table-wrap {
+  padding: 0;
+  overflow-x: auto;
+}
+
+.programs {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.programs th,
+.programs td {
+  text-align: left;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.programs th {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.programs td {
+  vertical-align: top;
+}
+
+.programs td:nth-child(n + 3) {
+  white-space: nowrap;
+}
+
+.programs tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.programs tbody tr:hover {
+  background: var(--panel2);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 @media (max-width: 640px) {
   .app {
     flex-direction: column;
