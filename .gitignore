@@ -25,3 +25,7 @@ dist-ssr
 
 # Build outputs
 /target/
+
+# Agent workspace (see AGENTS.md)
+.agent/PLAN.md
+.agent/STATE.md
