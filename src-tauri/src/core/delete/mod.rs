@@ -24,6 +24,9 @@ pub struct DeleteItemResult {
     pub path: String,
     pub freed_bytes: u64,
     pub status: DeleteStatus,
+    /// Motivo adicional do executor (ex.: stderr da CLI Docker), quando existir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -89,6 +92,7 @@ fn outcome(path: &str, freed_bytes: u64, status: DeleteStatus) -> DeleteItemResu
         path: path.to_string(),
         freed_bytes,
         status,
+        detail: None,
     }
 }
 

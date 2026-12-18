@@ -215,6 +215,7 @@ fn outcome(path: &str, status: DeleteStatus) -> DeleteItemResult {
         path: path.to_string(),
         freed_bytes: 0,
         status,
+        detail: None,
     }
 }
 

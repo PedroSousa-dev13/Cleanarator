@@ -20,6 +20,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+# Diálogo nativo de escolha de pasta (FR-08): o núcleo do Tauri não traz
+# seletor de pastas; é a dependência oficial para o requisito.
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 # Já vinha no Cargo.lock como dependência do Tauri: zero downloads novos.
 winreg = "0.56"

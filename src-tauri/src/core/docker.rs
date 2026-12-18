@@ -1,0 +1,449 @@
+// Docker na vertente developer (mínimo, FR-08): detetar imagens "dangling"
+// e volumes não utilizados, e medir o espaço das imagens. A CLI é invocada
+// por `std::process::Command` — sem crates novas.
+//
+// Segurança: volumes NUNCA são apagados automaticamente (apagar um volume
+// pode perder dados) — voltam como não apagáveis, motivo "confirmação
+// manual". Imagens dangling só são removidas via `docker rmi` quando
+// selecionadas e confirmadas no diálogo; o resto é deteção + medição.
+
+use crate::core::delete::{DeleteItemResult, DeleteStatus};
+use crate::core::developer::{DevArtifact, DevArtifactType, DevNotRemovableReason, DevRemoval};
+use serde::Serialize;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum DockerUnavailableReason {
+    /// A CLI não arranhou (Docker não instalado ou fora do PATH).
+    NotInstalled,
+    /// A CLI correu mas o daemon não respondeu.
+    DaemonUnavailable,
+    /// Um comando de listagem falhou (detalhe com o erro da CLI).
+    CommandFailed,
+    /// A CLI não respondeu a tempo.
+    Timeout,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerReport {
+    pub available: bool,
+    pub reason: Option<DockerUnavailableReason>,
+    /// Detalhe do erro da CLI (stderr), quando existir.
+    pub detail: Option<String>,
+    /// Imagens dangling (deteção + medição; remoção só por seleção+confirmação).
+    pub dangling_images: Vec<DevArtifact>,
+    /// Volumes não utilizados por contêineres — nunca apagados automaticamente.
+    pub unused_volumes: Vec<DevArtifact>,
+}
+
+/// Resultado de uma invocação da CLI Docker. `spawn_failed` separa "não
+/// instalado" de "daemon sem resposta"; `timed_out` cobre o espera excedida.
+#[derive(Clone, Debug, Default)]
+pub struct DockerRun {
+    pub ok: bool,
+    pub spawn_failed: bool,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Como a CLI é invocada — injetável para que os testes nunca toquem no
+/// Docker real.
+pub type DockerRunner<'a> = &'a mut dyn FnMut(&[&str]) -> DockerRun;
+
+/// Espera máxima por comando da CLI (15 s). Um daemon agonizante não pode
+/// segurar a análise para sempre.
+const CLI_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Poll do processo: barato e suficiente para comandos de listagem.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Cria um `DockerRun` de falha (para testes e caminhos de erro).
+pub fn failed_run(spawn_failed: bool, timed_out: bool, stderr: &str) -> DockerRun {
+    DockerRun {
+        ok: false,
+        spawn_failed,
+        timed_out,
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+    }
+}
+
+/// Deteta imagens dangling e volumes não utilizados. Nunca falha globalmente:
+/// Docker indisponível é reportado como categoria indisponível com motivo,
+/// e a operação inteira continua.
+pub fn collect_docker(run: DockerRunner) -> DockerReport {
+    let version = run(&["version", "--format", "{{.Server.Version}}"]);
+    if !version.ok {
+        let reason = if version.timed_out {
+            DockerUnavailableReason::Timeout
+        } else if version.spawn_failed {
+            DockerUnavailableReason::NotInstalled
+        } else {
+            DockerUnavailableReason::DaemonUnavailable
+        };
+        return unavailable(reason, &version.stderr);
+    }
+
+    let images = run(&[
+        "image",
+        "ls",
+        "--filter",
+        "dangling=true",
+        "--format",
+        "{{.ID}}\t{{.Size}}",
+    ]);
+    if !images.ok {
+        return command_failed(&images);
+    }
+    let volumes = run(&["volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}"]);
+    if !volumes.ok {
+        return command_failed(&volumes);
+    }
+
+    DockerReport {
+        available: true,
+        reason: None,
+        detail: None,
+        dangling_images: images
+            .stdout
+            .lines()
+            .filter_map(parse_image_line)
+            .collect(),
+        unused_volumes: volumes
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(unused_volume)
+            .collect(),
+    }
+}
+
+/// Volume não utilizado: nunca apagável pela app — apagar um volume pode
+/// perder dados, exige confirmação manual do utilizador.
+fn unused_volume(name: &str) -> DevArtifact {
+    DevArtifact {
+        artifact_type: DevArtifactType::DockerVolume,
+        path: name.to_string(),
+        // O Docker não expõe o tamanho do volume sem `inspect` por volume;
+        // reportado como 0 (desconhecido) nesta etapa mínima.
+        size_bytes: 0,
+        protected: false,
+        removal: DevRemoval::NotRemovable {
+            reason: DevNotRemovableReason::ManualConfirmation,
+        },
+    }
+}
+
+fn unavailable(reason: DockerUnavailableReason, detail: &str) -> DockerReport {
+    DockerReport {
+        available: false,
+        reason: Some(reason),
+        detail: non_empty(detail),
+        dangling_images: Vec::new(),
+        unused_volumes: Vec::new(),
+    }
+}
+
+fn command_failed(run: &DockerRun) -> DockerReport {
+    unavailable(DockerUnavailableReason::CommandFailed, &run.stderr)
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Uma linha de `docker image ls --format "{{.ID}}\t{{.Size}}"`.
+fn parse_image_line(line: &str) -> Option<DevArtifact> {
+    let (id, size) = line.split_once('\t')?;
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    Some(DevArtifact {
+        artifact_type: DevArtifactType::DockerImage,
+        path: id.to_string(),
+        size_bytes: parse_docker_size(size.trim()),
+        protected: false,
+        removal: DevRemoval::DockerImage,
+    })
+}
+
+/// Tamanho legível do Docker ("0B", "10MB", "1.5GB", "512kB") em bytes.
+/// Texto não reconhecido vale 0 — a medição nunca falha a deteção.
+pub fn parse_docker_size(text: &str) -> u64 {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len()));
+    let value: f64 = number.trim().parse().unwrap_or(0.0);
+    let multiplier: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "kb" => 1024.0,
+        "mb" => 1024.0f64.powi(2),
+        "gb" => 1024.0f64.powi(3),
+        "tb" => 1024.0f64.powi(4),
+        _ => return 0,
+    };
+    (value * multiplier) as u64
+}
+
+/// Apaga imagens Docker APENAS pelos ids da lista confirmada (FR-10), via
+/// `docker rmi`. Volumes nunca passam por aqui. Cada id devolve sempre um
+/// resultado com motivo.
+pub fn delete_docker_images(run: DockerRunner, ids: &[String]) -> Vec<DeleteItemResult> {
+    ids.iter()
+        .map(|id| {
+            let outcome = run(&["rmi", id]);
+            if outcome.ok {
+                DeleteItemResult {
+                    path: id.clone(),
+                    freed_bytes: 0,
+                    status: DeleteStatus::Deleted,
+                    detail: None,
+                }
+            } else {
+                DeleteItemResult {
+                    path: id.clone(),
+                    freed_bytes: 0,
+                    status: DeleteStatus::Failed,
+                    detail: non_empty(&outcome.stderr),
+                }
+            }
+        })
+        .collect()
+}
+
+/// Runner real: `docker <args>` sem janela de consola, com timeout.
+pub fn run_docker_cli(args: &[&str]) -> DockerRun {
+    let mut command = Command::new("docker");
+    command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return failed_run(true, false, ""),
+    };
+
+    let deadline = Instant::now() + CLI_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return failed_run(false, true, "");
+                }
+                thread::sleep(POLL);
+            }
+            Err(_) => return failed_run(true, false, ""),
+        }
+    }
+
+    match child.wait_with_output() {
+        Ok(output) => DockerRun {
+            ok: output.status.success(),
+            spawn_failed: false,
+            timed_out: false,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(_) => failed_run(false, false, ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok_run(stdout: &str) -> DockerRun {
+        DockerRun {
+            ok: true,
+            spawn_failed: false,
+            timed_out: false,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    /// CLI Docker falsa: responde por comando gravado. Os testes nunca
+    /// tocam no Docker real.
+    #[derive(Default)]
+    struct FakeDocker {
+        calls: Vec<String>,
+        version: DockerRun,
+        images_stdout: String,
+        volumes_stdout: String,
+        rmi_fail: Vec<String>,
+    }
+
+    impl FakeDocker {
+        fn handle(&mut self, args: &[&str]) -> DockerRun {
+            self.calls.push(args.join(" "));
+            match args.first().copied().unwrap_or("") {
+                "version" => self.version.clone(),
+                "image" => ok_run(&self.images_stdout),
+                "volume" => ok_run(&self.volumes_stdout),
+                "rmi" => {
+                    let id = args.get(1).copied().unwrap_or("");
+                    if self.rmi_fail.iter().any(|failed| failed == id) {
+                        failed_run(false, false, "no such image")
+                    } else {
+                        ok_run("")
+                    }
+                }
+                _ => failed_run(false, false, "unexpected command"),
+            }
+        }
+    }
+
+    fn working_fake() -> FakeDocker {
+        FakeDocker {
+            calls: Vec::new(),
+            version: ok_run("27.3.1"),
+            images_stdout: "aaa111\t10MB\nbbb222\t1.5GB".to_string(),
+            volumes_stdout: "vol-a\nvol-b".to_string(),
+            rmi_fail: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detects_dangling_images_and_unused_volumes_with_sizes() {
+        let mut fake = working_fake();
+        let report = collect_docker(&mut |args| fake.handle(args));
+
+        assert!(report.available);
+        assert_eq!(report.reason, None);
+
+        assert_eq!(report.dangling_images.len(), 2);
+        assert_eq!(report.dangling_images[0].path, "aaa111");
+        assert_eq!(report.dangling_images[0].size_bytes, 10 * 1024 * 1024);
+        assert_eq!(report.dangling_images[1].path, "bbb222");
+        assert_eq!(
+            report.dangling_images[1].size_bytes,
+            (1.5 * 1024.0f64.powi(3)) as u64
+        );
+        // Imagem apagável apenas via docker rmi (seleção + confirmação).
+        assert!(report
+            .dangling_images
+            .iter()
+            .all(|image| image.removal == DevRemoval::DockerImage));
+
+        assert_eq!(report.unused_volumes.len(), 2);
+        // Volumes nunca apagados automaticamente.
+        assert!(report.unused_volumes.iter().all(|volume| volume.removal
+            == DevRemoval::NotRemovable {
+                reason: DevNotRemovableReason::ManualConfirmation
+            }));
+
+        // Apenas comandos de leitura; nada é apagado pela deteção.
+        assert_eq!(
+            fake.calls,
+            vec![
+                "version --format {{.Server.Version}}",
+                "image ls --filter dangling=true --format {{.ID}}\t{{.Size}}",
+                "volume ls --filter dangling=true --format {{.Name}}",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_docker_is_reported_with_reason_not_global_failure() {
+        // Docker não instalado: a CLI não arranca.
+        let mut not_installed = FakeDocker {
+            version: failed_run(true, false, ""),
+            ..Default::default()
+        };
+        let report = collect_docker(&mut |args| not_installed.handle(args));
+        assert!(!report.available);
+        assert_eq!(report.reason, Some(DockerUnavailableReason::NotInstalled));
+        assert!(report.dangling_images.is_empty() && report.unused_volumes.is_empty());
+        // Não tenta mais comandos depois do falhanço.
+        assert_eq!(not_installed.calls.len(), 1);
+
+        // Daemon sem resposta: motivo próprio, com detalhe do stderr.
+        let mut daemon_down = FakeDocker {
+            version: failed_run(false, false, "Cannot connect to the Docker daemon"),
+            ..Default::default()
+        };
+        let report = collect_docker(&mut |args| daemon_down.handle(args));
+        assert!(!report.available);
+        assert_eq!(
+            report.reason,
+            Some(DockerUnavailableReason::DaemonUnavailable)
+        );
+        assert_eq!(
+            report.detail.as_deref(),
+            Some("Cannot connect to the Docker daemon")
+        );
+    }
+
+    #[test]
+    fn listing_failure_reports_reason_and_deletes_nothing() {
+        // Runner que falha só na listagem de imagens: a categoria volta como
+        // indisponível com motivo; nada é apagado.
+        let mut calls = Vec::new();
+        let report = collect_docker(&mut |args: &[&str]| -> DockerRun {
+            calls.push(args.join(" "));
+            match args.first().copied().unwrap_or("") {
+                "version" => ok_run("27.3.1"),
+                "image" => failed_run(false, false, "permission denied on the docker socket"),
+                _ => ok_run(""),
+            }
+        });
+        assert!(!report.available);
+        assert_eq!(report.reason, Some(DockerUnavailableReason::CommandFailed));
+        assert_eq!(
+            report.detail.as_deref(),
+            Some("permission denied on the docker socket")
+        );
+        assert!(report.unused_volumes.is_empty());
+        assert_eq!(calls, vec!["version --format {{.Server.Version}}", "image ls --filter dangling=true --format {{.ID}}\t{{.Size}}"]);
+    }
+
+    #[test]
+    fn parse_docker_size_handles_common_units() {
+        assert_eq!(parse_docker_size("0B"), 0);
+        assert_eq!(parse_docker_size("512B"), 512);
+        assert_eq!(parse_docker_size("512kB"), 512 * 1024);
+        assert_eq!(parse_docker_size("10MB"), 10 * 1024 * 1024);
+        assert_eq!(parse_docker_size("1.5GB"), (1.5 * 1024.0f64.powi(3)) as u64);
+        assert_eq!(parse_docker_size("2TB"), 2 * 1024u64.pow(4));
+        // Texto não reconhecido: 0, nunca pânico.
+        assert_eq!(parse_docker_size("unknown"), 0);
+        assert_eq!(parse_docker_size(""), 0);
+    }
+
+    #[test]
+    fn deletes_only_confirmed_image_ids() {
+        let mut fake = FakeDocker {
+            rmi_fail: vec!["bbb".to_string()],
+            ..working_fake()
+        };
+        let ids = vec!["aaa".to_string(), "bbb".to_string()];
+        let results = delete_docker_images(&mut |args| fake.handle(args), &ids);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].path, "aaa");
+        assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert_eq!(results[1].path, "bbb");
+        assert_eq!(results[1].status, DeleteStatus::Failed);
+        // Motivo do falhanço disponível para o relatório.
+        assert_eq!(results[1].detail.as_deref(), Some("no such image"));
+
+        // Apenas os ids confirmados; nenhum outro comando (nem volumes).
+        assert_eq!(fake.calls, vec!["rmi aaa", "rmi bbb"]);
+    }
+}

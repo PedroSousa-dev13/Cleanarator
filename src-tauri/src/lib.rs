@@ -5,9 +5,13 @@ mod core;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // Diálogo nativo de escolha de pasta (FR-08, vertente developer).
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::scan::scan_items,
             commands::system_clean::analyze_system_clean,
+            commands::developer::analyze_developer_caches,
+            commands::developer::delete_docker_images,
             commands::delete::delete_items,
             commands::inventory::list_installed_programs,
             commands::uninstall::uninstall_program,
