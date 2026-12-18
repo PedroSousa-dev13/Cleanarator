@@ -1,4 +1,5 @@
 import type {
+  CleanCategoryId,
   DeleteStatus,
   InventoryErrorCode,
   ScanErrorCode,
@@ -104,4 +105,69 @@ export const UNINSTALL_MESSAGES = {
   reportTitle: "Relatório da remoção",
   reportSummary: (deleted: number, failed: number) =>
     `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${failed === 1 ? "falha" : "falhas"}`,
+};
+
+// Etapa 5: Limpeza do Sistema + diálogo de confirmação transversal (FR-05/06/07)
+
+export const SYSTEM_CLEAN_CATEGORY_LABELS: Record<CleanCategoryId, string> = {
+  userTemp: "%TEMP% do utilizador",
+  systemTemp: "Temp do sistema",
+  windowsUpdateTemp: "Temp do Windows Update",
+  browserCache: "Cache do navegador",
+  recycleBin: "Lixeira",
+};
+
+export const SYSTEM_CLEAN_CATEGORY_HINTS: Record<CleanCategoryId, string> = {
+  userTemp: "Ficheiros temporários da sessão do utilizador.",
+  systemTemp: "Ficheiros temporários do Windows (C:\\Windows\\Temp).",
+  windowsUpdateTemp: "Downloads já aplicados do Windows Update.",
+  browserCache: "Cache e Code Cache do Chrome, Edge e Brave.",
+  recycleBin: "Conteúdo da Reciclagem da unidade do sistema.",
+};
+
+export const SYSTEM_CLEAN_MESSAGES = {
+  analyzeButton: "Analisar",
+  reanalyzeButton: "Analisar novamente",
+  analyzing: "A analisar as categorias…",
+  intro:
+    "Analisa temporários e caches do sistema. Nada é apagado sem confirmação prévia.",
+  emptyStateTitle: "Nada a recuperar",
+  emptyStateBody:
+    "A análise não encontrou ficheiros temporários nem caches para limpar. O sistema está limpo.",
+  notAnalyzedTitle: "Ainda não analisado",
+  notAnalyzedBody:
+    "Analisa as categorias para veres quanto espaço podes recuperar. Nada é apagado sem a tua confirmação.",
+  filesSummary: (files: number, size: string) =>
+    `${files.toLocaleString("pt-PT")} ${files === 1 ? "ficheiro" : "ficheiros"} · ${size}`,
+  locationsLabel: "Localizações",
+  selectAll: "Selecionar todos",
+  selectCategory: (category: string) => `Selecionar todos em ${category}`,
+  protectedItem: "Caminho protegido",
+  protectedBadge: "Protegido",
+  contextTitle: "Limpeza do Sistema",
+  categoryError: "Não foi possível analisar esta categoria.",
+  previewButton: "Pré-visualizar e confirmar…",
+  selectionSummary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
+  loadError: "Não foi possível analisar. Tenta novamente.",
+};
+
+export const DELETE_DIALOG_MESSAGES = {
+  defaultTitle: "Confirmar eliminação",
+  summary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item" : "itens"} · ${size} a libertar`,
+  nonDeletableTitle: "Não apagáveis",
+  protectedReason: "Caminho protegido do Windows — nunca é apagado.",
+  cancelButton: "Cancelar",
+  confirmButton: (count: number) => `Apagar ${count} ${count === 1 ? "item" : "itens"}`,
+  deleting: "A apagar…",
+  progressLabel: (done: number, total: number) => `A apagar item ${done} de ${total}`,
+  reportTitle: "Relatório da operação",
+  reportFreed: (size: string) => `Espaço libertado: ${size}`,
+  reportSummary: (deleted: number, failed: number) =>
+    `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${failed === 1 ? "não apagado" : "não apagados"}`,
+  reportFailedTitle: "Itens não apagáveis",
+  reportByCategory: "Por categoria",
+  reportOtherCategory: "Outros",
+  closeButton: "Fechar",
 };

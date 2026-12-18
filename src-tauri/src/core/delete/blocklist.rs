@@ -8,6 +8,10 @@ enum Rule {
     /// Bloqueia quando os componentes de `prefix` casam e o componente seguinte
     /// começa com `wildcard` (ex.: `Program Files\Windows*`).
     Glob { prefix: Vec<String>, wildcard: String },
+    /// Bloqueia o prefixo e até `extra` níveis abaixo dele, mas nada mais
+    /// fundo. Usado na lixeira: a raiz e as pastas por SID são protegidas;
+    /// os itens lá dentro (o que a limpeza apaga) não.
+    TreeMaxDepth { tree: Vec<String>, extra: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -24,12 +28,18 @@ const PROTECTED_ENTRIES: &[&str] = &[
     r"C:\EFI",
     r"C:\Recovery",
     r"C:\System Volume Information",
-    r"C:\$Recycle.Bin",
 ];
 
 impl Blocklist {
     pub fn windows_default() -> Self {
-        Blocklist::from_entries(PROTECTED_ENTRIES)
+        let mut list = Blocklist::from_entries(PROTECTED_ENTRIES);
+        list.rules.push(Rule::TreeMaxDepth {
+            // Raiz da lixeira e pastas por SID bloqueadas; itens dentro
+            // delas (o que a limpeza do sistema apaga) ficam apagáveis.
+            tree: normalize(r"C:\$Recycle.Bin"),
+            extra: 1,
+        });
+        list
     }
 
     pub fn from_entries(entries: &[&str]) -> Self {
@@ -61,6 +71,9 @@ impl Rule {
                         .get(prefix.len())
                         .map(|c| c.starts_with(wildcard))
                         .unwrap_or(false)
+            }
+            Rule::TreeMaxDepth { tree, extra } => {
+                starts_with(comps, tree) && comps.len() <= tree.len() + extra
             }
         }
     }
@@ -131,6 +144,9 @@ mod tests {
         assert!(blocked(r"C:\$Recycle.Bin"));
         assert!(blocked(r"c:/$recycle.bin/S-1-5-21-000"));
         assert!(!blocked(r"C:\Users\me\AppData\Local\Temp"));
+        // Os itens dentro de uma pasta SID são o alvo da limpeza — apagáveis.
+        assert!(!blocked(r"C:\$Recycle.Bin\S-1-5-21-000\$RABC123.tmp"));
+        assert!(!blocked(r"c:\$recycle.bin\S-1-5-21-000\$RDIR456\inner.bin"));
     }
 
     #[test]

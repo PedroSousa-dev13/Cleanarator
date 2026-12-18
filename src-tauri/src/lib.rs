@@ -7,6 +7,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::scan::scan_items,
+            commands::system_clean::analyze_system_clean,
             commands::delete::delete_items,
             commands::inventory::list_installed_programs,
             commands::uninstall::uninstall_program,

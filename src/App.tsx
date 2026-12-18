@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { Sidebar } from "./components/Sidebar";
+import { DeleteDialog } from "./components/DeleteDialog";
 import { DashboardScreen } from "./screens/DashboardScreen";
 import { ProgramsScreen } from "./screens/ProgramsScreen";
 import { SystemCleanupScreen } from "./screens/SystemCleanupScreen";
@@ -26,6 +27,9 @@ function App() {
       <main>
         <ActiveScreen />
       </main>
+      {/* Diálogo de confirmação transversal (P-04): instância única para
+          todas as vistas de limpeza. */}
+      <DeleteDialog />
     </div>
   );
 }

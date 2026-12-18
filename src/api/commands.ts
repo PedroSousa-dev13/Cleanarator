@@ -110,6 +110,40 @@ export function onDeleteProgress(
   );
 }
 
+// Etapa 5: Temporários/caches do sistema (FR-05/06/07)
+
+export type CleanCategoryId =
+  | "userTemp"
+  | "systemTemp"
+  | "windowsUpdateTemp"
+  | "browserCache"
+  | "recycleBin";
+
+export interface CleanItem {
+  path: string;
+  kind: ItemKind;
+  sizeBytes: number;
+  /** true quando a blocklist recusa apagar (caminho protegido). */
+  protected: boolean;
+}
+
+export interface CategoryReport {
+  id: CleanCategoryId;
+  /** Pastas efetivamente analisadas. */
+  locations: string[];
+  items: CleanItem[];
+  /** Nº total de ficheiros (recursivo) nas localizações legíveis. */
+  fileCount: number;
+  totalBytes: number;
+  /** Motivo de inacessibilidade (ex.: sem permissão); null quando lida. */
+  error: ScanError | null;
+}
+
+/** Mede as cinco categorias (só leitura). Nunca apaga nada. */
+export function analyzeSystemClean(): Promise<CategoryReport[]> {
+  return invoke<CategoryReport[]>("analyze_system_clean");
+}
+
 /** Executa o desinstalador oficial e aguarda o fim (FR-02). */
 export function uninstallProgram(uninstallString: string): Promise<UninstallResult> {
   return invoke<UninstallResult>("uninstall_program", { uninstallString });

@@ -2,5 +2,6 @@
 pub mod delete;
 pub mod inventory;
 pub mod residuals;
+pub mod system_clean;
 pub mod scan;
 pub mod uninstall;
