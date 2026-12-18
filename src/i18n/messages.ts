@@ -3,8 +3,8 @@ import type {
   InventoryErrorCode,
   ScanErrorCode,
   UninstallStatus,
+  UninstallFailure,
   ResidualType,
-  UninstallPhase,
 } from "../api";
 
 // PT-PT por chave (proposta da arquitetura, secção 5). Os códigos vêm do Rust
@@ -37,6 +37,7 @@ export const PROGRAMS_MESSAGES = {
     publisher: "Editora",
     version: "Versão",
     installDate: "Data de instalação",
+    actions: "Ações",
   },
   summary: (total: number) =>
     `${total} ${total === 1 ? "programa instalado" : "programas instalados"}`,
@@ -52,13 +53,26 @@ export const SCAN_ERROR_MESSAGES: Record<ScanErrorCode, string> = {
   io: "Não foi possível ler o caminho.",
 };
 
-// Etapa 4: Desinstalação e resíduos (FR-02, FR-03)
+// Etapa 4: Desinstalação e resíduos (FR-02/03/04)
 
 export const UNINSTALL_STATUS_MESSAGES: Record<UninstallStatus, string> = {
   success: "Desinstalação concluída com sucesso.",
-  failed: "Desinstalação falhou.",
-  noUninstallString: "Nenhuma string de desinstalação disponível.",
-  userCancelled: "Desinstalação cancelada pelo utilizador.",
+  failed: "A desinstalação falhou.",
+  noUninstallString:
+    "Este programa não tem desinstalador oficial registado.",
+};
+
+export const UNINSTALL_FAILURE_MESSAGES: Record<
+  UninstallFailure,
+  (exitCode: number | null) => string
+> = {
+  invalidCommand: () => "Comando de desinstalação inválido.",
+  spawnFailed: () => "Não foi possível iniciar o desinstalador oficial.",
+  nonZeroExit: (code) =>
+    `O desinstalador terminou com o código ${code ?? "?"}.`,
+  terminatedWithoutCode: () =>
+    "O desinstalador terminou sem código de saída.",
+  timeout: () => "Tempo esgotado à espera do desinstalador.",
 };
 
 export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
@@ -69,31 +83,25 @@ export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
   registryUninstallKey: "Chave de registo órfã",
 };
 
-export const UNINSTALL_PHASE_LABELS: Record<UninstallPhase, string> = {
-  starting: "A iniciar...",
-  running: "A executar desinstalador...",
-  detectingResiduals: "A detetar resíduos...",
-  complete: "Concluído",
-};
-
 export const UNINSTALL_MESSAGES = {
-  loading: "A carregar programas...",
   uninstallButton: "Desinstalar",
+  confirmUninstallButton: "Confirmar desinstalação",
+  cancelButton: "Cancelar",
+  closePanelButton: "Fechar",
+  uninstalling: "A executar o desinstalador oficial…",
   findResidualsButton: "Procurar resíduos",
-  running: "A executar desinstalador oficial...",
-  uninstallSuccess: "Desinstalação concluída com sucesso.",
-  uninstallFailed: "Desinstalação falhou. Consulte o relatório para mais detalhes.",
-  noUninstallString: "Este programa não tem um desinstalador oficial configurado.",
-  detectingResiduals: "A detetar resíduos...",
+  detectingResiduals: "A detetar resíduos…",
   noResiduals: "Nenhum resíduo detetado.",
-  residualsFound: "Resíduos detetados:",
-  deleteSelected: "Apagar selecionados",
-  cancel: "Cancelar",
-  delete: "Apagar",
-  deleting: "A apagar...",
-  done: "Concluído",
-  programStateLoading: "A carregar...",
-  programStateUninstalling: "A desinstalar...",
-  programStateResiduals: "Resíduos:",
-  programStateNoUninstall: "Sem desinstalador",
+  residualsFor: (name: string) => `Resíduos de «${name}»`,
+  previewTotal: (count: number, size: string) =>
+    `Pré-visualização: ${count} ${count === 1 ? "item" : "itens"} · ${size} a libertar`,
+  deleteSelectedButton: "Apagar selecionados",
+  confirmTitle: "Confirmar remoção",
+  confirmBody: (count: number, size: string) =>
+    `Vai apagar ${count} ${count === 1 ? "item" : "itens"} (${size}). Tens a certeza?`,
+  confirmDeleteButton: "Confirmar e apagar",
+  deleting: "A apagar…",
+  reportTitle: "Relatório da remoção",
+  reportSummary: (deleted: number, failed: number) =>
+    `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${failed === 1 ? "falha" : "falhas"}`,
 };

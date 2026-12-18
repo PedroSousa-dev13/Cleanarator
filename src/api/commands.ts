@@ -27,6 +27,8 @@ export interface InstalledProgram {
   /** ISO `YYYY-MM-DD`, quando o registo a tiver. */
   installDate: string | null;
   uninstallString: string | null;
+  /** Desinstalação silenciosa, quando o registo a tiver. */
+  quietUninstallString: string | null;
 }
 
 export type InventoryErrorCode = "accessDenied" | "io";
@@ -55,19 +57,23 @@ export interface DeleteProgressEvent {
   path: string;
 }
 
-// Etapa 4: Desinstalação e resíduos (FR-02, FR-03)
+// Etapa 4: Desinstalação e resíduos (FR-02/03/04)
 
-export type UninstallStatus =
-  | "success"
-  | "failed"
-  | "noUninstallString"
-  | "userCancelled";
+export type UninstallStatus = "success" | "failed" | "noUninstallString";
+
+export type UninstallFailure =
+  | "invalidCommand"
+  | "spawnFailed"
+  | "nonZeroExit"
+  | "terminatedWithoutCode"
+  | "timeout";
 
 export interface UninstallResult {
-  programName: string;
   status: UninstallStatus;
+  /** Código de saída do desinstalador, quando este chegou a terminar. */
   exitCode: number | null;
-  errorMessage: string | null;
+  /** Motivo da falha (código — o texto PT-PT vive nos messages). */
+  failure: UninstallFailure | null;
 }
 
 export type ResidualType =
@@ -79,28 +85,9 @@ export type ResidualType =
 
 export interface Residual {
   path: string;
-  type: ResidualType;
-}
-
-export interface ResidualGroup {
-  type: string;
-  items: Residual[];
-}
-
-export interface ResidualDetection {
-  programName: string;
-  programVersion: string | null;
-  residuals: Residual[];
-  grouped: ResidualGroup[];
-}
-
-export type UninstallPhase = "starting" | "running" | "detectingResiduals" | "complete";
-
-export interface UninstallProgressEvent {
-  phase: UninstallPhase;
-  done: number;
-  total: number;
-  currentItem: string | null;
+  residualType: ResidualType;
+  /** Bytes ocupados; 0 para chaves de registo. */
+  sizeBytes: number;
 }
 
 export function listInstalledPrograms(): Promise<InstalledProgram[]> {
@@ -123,42 +110,17 @@ export function onDeleteProgress(
   );
 }
 
-// Etapa 4 API functions
-
-export function uninstallProgram(
-  programName: string,
-  uninstallString: string,
-  timeoutSeconds: number,
-): Promise<UninstallResult> {
-  return invoke<UninstallResult>("uninstall_program", {
-    programName,
-    uninstallString,
-    timeoutSeconds,
-  });
+/** Executa o desinstalador oficial e aguarda o fim (FR-02). */
+export function uninstallProgram(uninstallString: string): Promise<UninstallResult> {
+  return invoke<UninstallResult>("uninstall_program", { uninstallString });
 }
 
-export function detectResiduals(
-  programName: string,
-  programVersion: string | null = null,
-): Promise<ResidualDetection> {
-  return invoke<ResidualDetection>("detect_residuals", {
-    programName,
-    programVersion,
-  });
+/** Deteta resíduos típicos de um programa (FR-03). Só leitura. */
+export function detectResiduals(programName: string): Promise<Residual[]> {
+  return invoke<Residual[]>("detect_residuals", { programName });
 }
 
-export function onUninstallProgress(
-  handler: (event: UninstallProgressEvent) => void,
-): Promise<UnlistenFn> {
-  return listen<UninstallProgressEvent>("uninstall:progress", (event) =>
-    handler(event.payload),
-  );
-}
-
-export function onUninstallResiduals(
-  handler: (event: ResidualDetection) => void,
-): Promise<UnlistenFn> {
-  return listen<ResidualDetection>("uninstall:residuals", (event) =>
-    handler(event.payload),
-  );
+/** Apaga apenas as chaves de registo da lista confirmada (FR-04). */
+export function deleteRegistryResiduals(keys: string[]): Promise<DeleteItemResult[]> {
+  return invoke<DeleteItemResult[]>("delete_registry_residuals", { keys });
 }

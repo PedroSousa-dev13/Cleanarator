@@ -244,3 +244,142 @@ main {
     padding: 16px;
   }
 }
+/* Etapa 4 — desinstalação e resíduos */
+
+.programs td.actions {
+  white-space: nowrap;
+}
+
+.btn {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--txt);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  margin-right: 6px;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--acc);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, var(--panel2));
+}
+
+.row-status.ok {
+  color: var(--ok);
+}
+
+.row-status.fail {
+  color: var(--danger);
+}
+
+.residuals {
+  margin-top: 16px;
+}
+
+.residuals h3 {
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+
+.residual-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.residual-group legend {
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.residual-group ul {
+  list-style: none;
+}
+
+.residual-group li {
+  padding: 3px 0;
+}
+
+.path {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.residual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.residual-actions .preview {
+  color: var(--dim);
+}
+
+.residual-actions .buttons {
+  margin-left: auto;
+}
+
+.confirm {
+  margin-top: 12px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.confirm .buttons {
+  margin-top: 8px;
+}
+
+.report {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.report h4 {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.report ul {
+  list-style: none;
+  margin-top: 6px;
+}
+
+.report li {
+  padding: 2px 0;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.fail {
+  color: var(--danger);
+}

@@ -1,24 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  deleteItems,
+  deleteRegistryResiduals,
+  detectResiduals,
   listInstalledPrograms,
+  uninstallProgram,
+  type DeleteItemResult,
   type InstalledProgram,
   type InventoryErrorCode,
-  type UninstallStatus,
-  type ResidualDetection,
   type Residual,
-  type ResidualGroup,
-  uninstallProgram,
-  detectResiduals,
-  onDeleteProgress,
-  onUninstallProgress,
-  onUninstallResiduals,
+  type ResidualType,
+  type UninstallResult,
 } from "../api";
 import {
+  DELETE_STATUS_MESSAGES,
   INVENTORY_ERROR_MESSAGES,
   PROGRAMS_MESSAGES,
+  RESIDUAL_TYPE_LABELS,
+  UNINSTALL_FAILURE_MESSAGES,
   UNINSTALL_MESSAGES,
   UNINSTALL_STATUS_MESSAGES,
-  RESIDUAL_TYPE_LABELS,
 } from "../i18n/messages";
 import { Screen } from "../components/Screen";
 
@@ -27,19 +28,21 @@ type ProgramsState =
   | { kind: "ready"; programs: InstalledProgram[] }
   | { kind: "error"; code: InventoryErrorCode };
 
-type ProgramRowState = {
-  kind: "idle" | "uninstalling" | "residuals" | "deleting";
-  status: string;
-};
+/** Estado da linha enquanto há desinstalação a correr ou resultado recente. */
+type RowStatus =
+  | { kind: "uninstalling" }
+  | { kind: "done"; text: string; ok: boolean };
 
-type ResidualSelection = {
-  selected: Set<string>;
-  byType: Map<string, Set<string>>;
-};
+/** Painel de resíduos de um programa (um programa de cada vez). */
+type ResidualPanel =
+  | { program: InstalledProgram; phase: "detecting" }
+  | { program: InstalledProgram; phase: "ready"; items: Residual[] };
+
+type Report = { programName: string; results: DeleteItemResult[] };
 
 const dateFormatter = new Intl.DateTimeFormat("pt-PT", {
   day: "2-digit",
-  month: "2-day",
+  month: "2-digit",
   year: "numeric",
 });
 
@@ -47,10 +50,6 @@ function inventoryErrorCode(error: unknown): InventoryErrorCode {
   return (error as { code?: unknown } | null)?.code === "accessDenied"
     ? "accessDenied"
     : "io";
-}
-
-function uninstallStatusToKey(status: UninstallStatus): string {
-  return status === "success" ? "success" : status === "failed" ? "failed" : status;
 }
 
 /// Pesquisa sem distinguir maiúsculas nem acentos (PT-PT).
@@ -71,6 +70,12 @@ function rowKey(program: InstalledProgram): string {
   ].join("\u0000");
 }
 
+/** Linha de desinstalação a executar: UninstallString preferida, senão a
+ * silenciosa (QuietUninstallString). `null` quando não há desinstalador. */
+function uninstallLine(program: InstalledProgram): string | null {
+  return program.uninstallString ?? program.quietUninstallString ?? null;
+}
+
 function formatInstallDate(installDate: string | null): string {
   if (!installDate) return PROGRAMS_MESSAGES.notAvailable;
   const parsed = new Date(`${installDate}T00:00:00`);
@@ -83,26 +88,46 @@ function cellValue(value: string | null): string {
   return value ?? PROGRAMS_MESSAGES.notAvailable;
 }
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toLocaleString("pt-PT", { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function uninstallResultText(result: UninstallResult): RowStatus {
+  if (result.status === "success") {
+    return { kind: "done", text: UNINSTALL_STATUS_MESSAGES.success, ok: true };
+  }
+  if (result.status === "noUninstallString") {
+    return { kind: "done", text: UNINSTALL_STATUS_MESSAGES.noUninstallString, ok: false };
+  }
+  const reason = result.failure
+    ? UNINSTALL_FAILURE_MESSAGES[result.failure](result.exitCode)
+    : UNINSTALL_STATUS_MESSAGES.failed;
+  return { kind: "done", text: `${UNINSTALL_STATUS_MESSAGES.failed} ${reason}`, ok: false };
+}
+
 export function ProgramsScreen() {
   const [state, setState] = useState<ProgramsState>({ kind: "loading" });
   const [query, setQuery] = useState("");
 
-  // Estado por programa (para indicar quando um programa está a ser desinstalado)
-  const [programStates, setProgramStates] = useState<Record<string, ProgramRowState>>({});
+  // Estado da linha durante e depois da desinstalação.
+  const [rowStatuses, setRowStatuses] = useState<Record<string, RowStatus>>({});
+  // Confirmação simples no ecrã antes de desinstalar (diálogo transversal
+  // chega na etapa 5).
+  const [pendingUninstall, setPendingUninstall] = useState<string | null>(null);
 
-  // Estado dos resíduos detetos
-  const [residuals, setResiduals] = useState<ResidualDetection | null>(null);
-  const [residualSelection, setResidualSelection] = useState<ResidualSelection>({
-    selected: new Set(),
-    byType: new Map(),
-  });
-
-  // Progresso da desinstalação
-  const [uninstallProgress, setUninstallProgress] = useState<{
-    active: boolean;
-    programName: string | null;
-    phase: string;
-  }>({ active: false, programName: null, phase: "" });
+  const [panel, setPanel] = useState<ResidualPanel | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [report, setReport] = useState<Report | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -118,36 +143,6 @@ export function ProgramsScreen() {
     };
   }, []);
 
-  // Listener para progresso da desinstalação
-  useEffect(() => {
-    const unlisten = onUninstallProgress((event) => {
-      setUninstallProgress({
-        active: true,
-        programName: event.currentItem,
-        phase: event.phase,
-      });
-    });
-
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
-  // Listener para resíduos detectados
-  useEffect(() => {
-    const unlisten = onUninstallResiduals((detection) => {
-      setResiduals(detection);
-      setResidualSelection({
-        selected: new Set(),
-        byType: new Map(),
-      });
-    });
-
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
   const programs = state.kind === "ready" ? state.programs : [];
   const visible = useMemo(() => {
     const needle = searchKey(query.trim());
@@ -159,152 +154,94 @@ export function ProgramsScreen() {
     );
   }, [programs, query]);
 
-  if (state.kind === "loading") {
-    return (
-      <Screen id="programas">
-        <p className="panel loading" role="status" aria-live="polite">
-          {PROGRAMS_MESSAGES.loading}
-        </p>
-      </Screen>
-    );
+  function setRowStatus(key: string, status: RowStatus) {
+    setRowStatuses((prev) => ({ ...prev, [key]: status }));
   }
 
-  if (state.kind === "error") {
-    return (
-      <Screen id="programas">
-        <p className="panel error" role="alert" aria-live="assertive">
-          {INVENTORY_ERROR_MESSAGES[state.code]}
-        </p>
-      </Screen>
-    );
+  async function runUninstall(program: InstalledProgram) {
+    const key = rowKey(program);
+    const line = uninstallLine(program);
+    setPendingUninstall(null);
+    if (!line) return;
+    setRowStatus(key, { kind: "uninstalling" });
+    const result = await uninstallProgram(line);
+    setRowStatus(key, uninstallResultText(result));
+    if (result.status === "success") {
+      // FR-03: após a desinstalação, deteta resíduos automaticamente.
+      void openResiduals(program);
+    }
   }
 
-  // Estado na linha do programa
-  function getProgramState(program: InstalledProgram): ProgramRowState {
-    return programStates[program.name] || { kind: "idle", status: "" };
+  async function openResiduals(program: InstalledProgram) {
+    setSelected(new Set());
+    setConfirming(false);
+    setReport(null);
+    setPanel({ program, phase: "detecting" });
+    const items = await detectResiduals(program.name);
+    setPanel({ program, phase: "ready", items });
   }
 
-  // Toggle seleção de resíduo
-  function toggleResidual(residual: Residual) {
-    setResidualSelection((prev) => {
-      const newSelected = new Set(prev.selected);
-      if (newSelected.has(residual.path)) {
-        newSelected.delete(residual.path);
+  function closePanel() {
+    setPanel(null);
+    setSelected(new Set());
+    setConfirming(false);
+    setReport(null);
+  }
+
+  function toggleResidual(path: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) {
+        next.delete(path);
       } else {
-        newSelected.add(residual.path);
+        next.add(path);
       }
-
-      const newByType = new Map<string, Set<string>>();
-      for (const [key, val] of prev.byType) {
-        newByType.set(key, new Set(val));
-      }
-      const typeKey = residual.type;
-      if (!newByType.has(typeKey)) {
-        newByType.set(typeKey, new Set());
-      }
-      if (newSelected.has(residual.path)) {
-        newByType.get(typeKey)?.add(residual.path);
-      } else {
-        newByType.get(typeKey)?.delete(residual.path);
-      }
-
-      return { selected: newSelected, byType: newByType };
+      return next;
     });
   }
 
-  // Toggle seleção de todos os resíduos de um tipo
-  function toggleType(typeKey: string, items: Residual[]) {
-    setResidualSelection((prev) => {
-      const newSelected = new Set(prev.selected);
-      const allSelected = items.every((i) => prev.selected.has(i.path));
-
-      const newByType = new Map<string, Set<string>>();
-      for (const [key, val] of prev.byType) {
-        newByType.set(key, new Set(val));
-      }
-
-      if (allSelected) {
-        // Desmarcar todos
-        for (const item of items) {
-          newSelected.delete(item.path);
-          newByType.get(typeKey)?.delete(item.path);
-        }
-      } else {
-        // Marcar todos
-        for (const item of items) {
-          newSelected.add(item.path);
-          newByType.get(typeKey)?.add(item.path);
+  function toggleGroup(items: Residual[]) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const allSelected = items.every((item) => next.has(item.path));
+      for (const item of items) {
+        if (allSelected) {
+          next.delete(item.path);
+        } else {
+          next.add(item.path);
         }
       }
-
-      return { selected: newSelected, byType: newByType };
+      return next;
     });
   }
 
-  // Executar desinstalação
-  async function handleUninstall(program: InstalledProgram) {
-    if (!program.uninstallString) {
-      alert(UNINSTALL_MESSAGES.noUninstallString);
-      return;
-    }
-
-    const newState: ProgramRowState = {
-      kind: "uninstalling",
-      status: UNINSTALL_MESSAGES.programStateUninstalling,
-    };
-    setProgramStates((prev) => ({
-      ...prev,
-      [program.name]: newState,
-    }));
-
+  async function confirmDelete() {
+    if (!panel || panel.phase !== "ready") return;
+    const chosen = panel.items.filter((item) => selected.has(item.path));
+    if (chosen.length === 0) return;
+    setDeleting(true);
+    setConfirming(false);
     try {
-      const result = await uninstallProgram(
-        program.name,
-        program.uninstallString,
-        300 // Timeout de 5 minutos
-      );
-
-      if (result.status === "success") {
-        setUninstallProgress({
-          active: false,
-          programName: null,
-          phase: UNINSTALL_MESSAGES.done,
-        });
-      } else {
-        alert(UNINSTALL_STATUS_MESSAGES[result.status]);
-      }
-    } catch (e) {
-      alert("Erro ao executar desinstalador: " + String(e));
-    }
-
-    setProgramStates((prev) => ({
-      ...prev,
-      [program.name]: { kind: "idle", status: "" },
-    }));
-  }
-
-  // Procurar resíduos
-  async function handleFindResiduals(program: InstalledProgram) {
-    setProgramStates((prev) => ({
-      ...prev,
-      [program.name]: { kind: "residuals", status: UNINSTALL_MESSAGES.detectingResiduals },
-    }));
-
-    try {
-      const detection = await detectResiduals(program.name, program.version);
-      setResiduals(detection);
-      setResidualSelection({
-        selected: new Set(),
-        byType: new Map(),
+      // FR-04: só o selecionado; pastas passam pelo núcleo delete existente
+      // (blocklist + motivos), chaves de registo pelo comando dedicado.
+      const folders = chosen
+        .filter((item) => item.residualType !== "registryUninstallKey")
+        .map((item) => item.path);
+      const registry = chosen
+        .filter((item) => item.residualType === "registryUninstallKey")
+        .map((item) => item.path);
+      const [folderResults, registryResults] = await Promise.all([
+        folders.length > 0 ? deleteItems(folders) : Promise.resolve([]),
+        registry.length > 0 ? deleteRegistryResiduals(registry) : Promise.resolve([]),
+      ]);
+      setReport({
+        programName: panel.program.name,
+        results: [...folderResults, ...registryResults],
       });
-    } catch (e) {
-      alert("Erro a detetar resíduos: " + String(e));
+      setSelected(new Set());
+    } finally {
+      setDeleting(false);
     }
-
-    setProgramStates((prev) => ({
-      ...prev,
-      [program.name]: { kind: "idle", status: "" },
-    }));
   }
 
   if (state.kind === "loading") {
@@ -329,72 +266,6 @@ export function ProgramsScreen() {
 
   return (
     <Screen id="programas">
-      {/* Progresso da desinstalação */}
-      {uninstallProgress.active && (
-        <div className="panel progress" role="status" aria-live="polite">
-          <p>{UNINSTALL_MESSAGES.uninstallProgress?.phase || UNINSTALL_MESSAGES uninstalling}...</p>
-        </div>
-      )}
-
-      {/* Ecrã de resíduos */}
-      {residuals && (
-        <div className="panel residuals" role="dialog" aria-modal="true" aria-labelledby="residuals-title">
-          <h3 id="residuals-title">{UNINSTALL_MESSAGES.residualsFound}</h3>
-          <p>{residuals.residuals.length} resíduos detetados</p>
-
-          {/* Resíduos agrupados por tipo */}
-          {residuals.grouped.map((group) => (
-            <div key={group.type} className="residual-group">
-              <label className="group-header">
-                <input
-                  type="checkbox"
-                  checked={group.items.length > 0 && group.items.every((i) => residualSelection.selected.has(i.path))}
-                  onChange={() => toggleType(group.type, group.items)}
-                />
-                <strong>{RESIDUAL_TYPE_LABELS[group.items[0]?.type as any] || group.type}</strong>
-                <span className="count">{group.items.length}</span>
-              </label>
-
-              <ul className="residual-list">
-                {group.items.map((residual) => (
-                  <li key={residual.path} className="residual-item">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={residualSelection.selected.has(residual.path)}
-                        onChange={() => toggleResidual(residual)}
-                      />
-                      <code>{residual.path}</code>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-
-          {residuals.residuals.length === 0 && (
-            <p>{UNINSTALL_MESSAGES.noResiduals}</p>
-          )}
-
-          <div className="residual-actions">
-            <button
-              className="secondary"
-              onClick={() => setResiduals(null)}
-            >
-              {UNINSTALL_MESSAGES.cancel}
-            </button>
-            <button
-              className="primary danger"
-              disabled={residualSelection.selected.size === 0}
-              onClick={() => alert(`Apagar ${residualSelection.selected.size} itens selecionados`)}
-            >
-              {UNINSTALL_MESSAGES.delete}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Toolbar */}
       <div className="toolbar">
         <label className="field">
           <span>{PROGRAMS_MESSAGES.searchLabel}</span>
@@ -412,7 +283,6 @@ export function ProgramsScreen() {
         </p>
       </div>
 
-      {/* Tabela de programas */}
       {programs.length === 0 ? (
         <p className="panel empty">{PROGRAMS_MESSAGES.empty}</p>
       ) : visible.length === 0 ? (
@@ -431,38 +301,81 @@ export function ProgramsScreen() {
                 <th scope="col">
                   {PROGRAMS_MESSAGES.columns.installDate}
                 </th>
-                <th scope="col">{UNINSTALL_MESSAGES.uninstallButton}</th>
-                <th scope="col">{UNINSTALL_MESSAGES.findResidualsButton}</th>
+                <th scope="col">{PROGRAMS_MESSAGES.columns.actions}</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((program) => {
-                const rowState = getProgramState(program);
-                const hasUninstallString = !!program.uninstallString;
-
+                const key = rowKey(program);
+                const status = rowStatuses[key];
+                const line = uninstallLine(program);
+                const pending = pendingUninstall === key;
                 return (
-                  <tr key={rowKey(program)}>
-                    <td>{program.name}</td>
+                  <tr key={key}>
+                    <td>
+                      {program.name}
+                      {status?.kind === "uninstalling" && (
+                        <span className="row-status" role="status" aria-live="polite">
+                          {" "}
+                          — {UNINSTALL_MESSAGES.uninstalling}
+                        </span>
+                      )}
+                      {status?.kind === "done" && (
+                        <span
+                          className={status.ok ? "row-status ok" : "row-status fail"}
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {" "}
+                          — {status.text}
+                        </span>
+                      )}
+                    </td>
                     <td className="dim">{cellValue(program.publisher)}</td>
                     <td className="dim">{cellValue(program.version)}</td>
                     <td className="dim">{formatInstallDate(program.installDate)}</td>
-                    <td>
-                      <button
-                        disabled={!hasUninstallString || rowState.kind === "uninstalling"}
-                        onClick={() => handleUninstall(program)}
-                      >
-                        {uninstallProgress.active && uninstallProgress.programName === program.name
-                          ? UNINSTALL_MESSAGES.uninstallProgress
-                          : UNINSTALL_MESSAGES.uninstallButton}
-                      </button>
-                    </td>
-                    <td>
-                      <button
-                        disabled={rowState.kind !== "idle"}
-                        onClick={() => handleFindResiduals(program)}
-                      >
-                        {UNINSTALL_MESSAGES.findResidualsButton}
-                      </button>
+                    <td className="actions">
+                      {pending ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn danger"
+                            onClick={() => void runUninstall(program)}
+                          >
+                            {UNINSTALL_MESSAGES.confirmUninstallButton}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setPendingUninstall(null)}
+                          >
+                            {UNINSTALL_MESSAGES.cancelButton}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={line === null || status?.kind === "uninstalling"}
+                            title={
+                              line === null
+                                ? UNINSTALL_STATUS_MESSAGES.noUninstallString
+                                : undefined
+                            }
+                            onClick={() => setPendingUninstall(key)}
+                          >
+                            {UNINSTALL_MESSAGES.uninstallButton}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void openResiduals(program)}
+                          >
+                            {UNINSTALL_MESSAGES.findResidualsButton}
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 );
@@ -471,6 +384,193 @@ export function ProgramsScreen() {
           </table>
         </div>
       )}
+
+      {panel && (
+        <ResidualsPanel
+          panel={panel}
+          selected={selected}
+          confirming={confirming}
+          deleting={deleting}
+          report={report}
+          onToggleResidual={toggleResidual}
+          onToggleGroup={toggleGroup}
+          onStartDelete={() => setConfirming(true)}
+          onCancelDelete={() => setConfirming(false)}
+          onConfirmDelete={() => void confirmDelete()}
+          onClose={closePanel}
+        />
+      )}
     </Screen>
+  );
+}
+
+type PanelProps = {
+  panel: ResidualPanel;
+  selected: Set<string>;
+  confirming: boolean;
+  deleting: boolean;
+  report: Report | null;
+  onToggleResidual: (path: string) => void;
+  onToggleGroup: (items: Residual[]) => void;
+  onStartDelete: () => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: () => void;
+  onClose: () => void;
+};
+
+/** Resíduos agrupados por tipo, com pré-visualização obrigatória (D-04),
+ * seleção explícita e confirmação simples no ecrã (etapa 4). */
+function ResidualsPanel({
+  panel,
+  selected,
+  confirming,
+  deleting,
+  report,
+  onToggleResidual,
+  onToggleGroup,
+  onStartDelete,
+  onCancelDelete,
+  onConfirmDelete,
+  onClose,
+}: PanelProps) {
+  const items = panel.phase === "ready" ? panel.items : [];
+  const groups = useMemo(() => {
+    const byType = new Map<ResidualType, Residual[]>();
+    for (const item of items) {
+      const group = byType.get(item.residualType);
+      if (group) {
+        group.push(item);
+      } else {
+        byType.set(item.residualType, [item]);
+      }
+    }
+    return [...byType.entries()];
+  }, [items]);
+
+  const chosen = items.filter((item) => selected.has(item.path));
+  const chosenBytes = chosen.reduce((total, item) => total + item.sizeBytes, 0);
+
+  return (
+    <section className="panel residuals" aria-label={UNINSTALL_MESSAGES.residualsFor(panel.program.name)}>
+      <h3>{UNINSTALL_MESSAGES.residualsFor(panel.program.name)}</h3>
+
+      {panel.phase === "detecting" && (
+        <p role="status" aria-live="polite" className="dim">
+          {UNINSTALL_MESSAGES.detectingResiduals}
+        </p>
+      )}
+
+      {panel.phase === "ready" && items.length === 0 && (
+        <p className="dim">{UNINSTALL_MESSAGES.noResiduals}</p>
+      )}
+
+      {panel.phase === "ready" &&
+        items.length > 0 &&
+        groups.map(([type, groupItems]) => {
+          const allSelected = groupItems.every((item) => selected.has(item.path));
+          return (
+            <fieldset key={type} className="residual-group">
+              <legend>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    onChange={() => onToggleGroup(groupItems)}
+                    aria-label={`${RESIDUAL_TYPE_LABELS[type]} — selecionar todos`}
+                  />{" "}
+                  {RESIDUAL_TYPE_LABELS[type]}
+                </label>
+              </legend>
+              <ul>
+                {groupItems.map((item) => (
+                  <li key={item.path}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={selected.has(item.path)}
+                        onChange={() => onToggleResidual(item.path)}
+                      />{" "}
+                      <span className="path">{item.path}</span>
+                      {item.sizeBytes > 0 && (
+                        <span className="dim"> · {formatSize(item.sizeBytes)}</span>
+                      )}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </fieldset>
+          );
+        })}
+
+      {panel.phase === "ready" && items.length > 0 && (
+        <div className="residual-actions">
+          {/* Pré-visualização obrigatória (D-04): itens + espaço antes de apagar. */}
+          <p className="preview" role="status" aria-live="polite">
+            {UNINSTALL_MESSAGES.previewTotal(chosen.length, formatSize(chosenBytes))}
+          </p>
+          <div className="buttons">
+            <button
+              type="button"
+              className="btn danger"
+              disabled={chosen.length === 0 || deleting}
+              onClick={onStartDelete}
+            >
+              {UNINSTALL_MESSAGES.deleteSelectedButton}
+            </button>
+            <button type="button" className="btn" onClick={onClose} disabled={deleting}>
+              {UNINSTALL_MESSAGES.closePanelButton}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {confirming && (
+        <div className="confirm" role="alertdialog" aria-label={UNINSTALL_MESSAGES.confirmTitle}>
+          <p role="alert">
+            <strong>{UNINSTALL_MESSAGES.confirmTitle}. </strong>
+            {UNINSTALL_MESSAGES.confirmBody(chosen.length, formatSize(chosenBytes))}
+          </p>
+          <div className="buttons">
+            <button type="button" className="btn danger" onClick={onConfirmDelete}>
+              {UNINSTALL_MESSAGES.confirmDeleteButton}
+            </button>
+            <button type="button" className="btn" onClick={onCancelDelete}>
+              {UNINSTALL_MESSAGES.cancelButton}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {deleting && (
+        <p role="status" aria-live="polite" className="dim">
+          {UNINSTALL_MESSAGES.deleting}
+        </p>
+      )}
+
+      {report && (
+        <div className="report" aria-label={UNINSTALL_MESSAGES.reportTitle}>
+          <h4>{UNINSTALL_MESSAGES.reportTitle}</h4>
+          <p role="status" aria-live="polite">
+            {UNINSTALL_MESSAGES.reportSummary(
+              report.results.filter((result) => result.status === "deleted").length,
+              report.results.filter((result) => result.status !== "deleted").length,
+            )}
+          </p>
+          <ul>
+            {report.results.map((result) => (
+              <li key={result.path}>
+                <span className="path">{result.path}</span>
+                <span
+                  className={result.status === "deleted" ? "ok" : "fail"}
+                >
+                  {" "}
+                  — {DELETE_STATUS_MESSAGES[result.status]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
   );
 }
