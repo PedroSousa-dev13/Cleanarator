@@ -49,6 +49,8 @@ export interface DeleteItemResult {
   path: string;
   freedBytes: number;
   status: DeleteStatus;
+  /** Motivo adicional do executor (ex.: stderr da CLI Docker), quando existir. */
+  detail?: string | null;
 }
 
 export interface DeleteProgressEvent {
@@ -157,4 +159,71 @@ export function detectResiduals(programName: string): Promise<Residual[]> {
 /** Apaga apenas as chaves de registo da lista confirmada (FR-04). */
 export function deleteRegistryResiduals(keys: string[]): Promise<DeleteItemResult[]> {
   return invoke<DeleteItemResult[]>("delete_registry_residuals", { keys });
+}
+
+// Etapa 6: Vertente developer — caches de build (FR-08/09/10)
+
+export type DevArtifactType =
+  | "rustTarget"
+  | "nodeModules"
+  | "npmCache"
+  | "pnpmStore"
+  | "yarnCache"
+  | "dockerImage"
+  | "dockerVolume";
+
+export type DevNotRemovableReason = "manualConfirmation" | "protected";
+
+/** Como um artefacto pode ser removido; não apagáveis nunca chegam ao executor. */
+export type DevRemoval =
+  | { code: "filesystem" }
+  | { code: "dockerImage" }
+  | { code: "notRemovable"; reason: DevNotRemovableReason };
+
+export interface DevArtifact {
+  artifactType: DevArtifactType;
+  /** Caminho no sistema de ficheiros, ou id/nome Docker (imagem/volume). */
+  path: string;
+  sizeBytes: number;
+  /** true quando a blocklist recusa apagar (caminho protegido). */
+  protected: boolean;
+  removal: DevRemoval;
+}
+
+export interface DevRootReport {
+  path: string;
+  artifacts: DevArtifact[];
+  /** Motivo de inacessibilidade (ex.: sem permissão); null quando lida. */
+  error: ScanError | null;
+}
+
+export type DockerUnavailableReason =
+  | "notInstalled"
+  | "daemonUnavailable"
+  | "commandFailed"
+  | "timeout";
+
+export interface DockerReport {
+  available: boolean;
+  reason: DockerUnavailableReason | null;
+  /** Detalhe do erro da CLI (stderr), quando existir. */
+  detail: string | null;
+  danglingImages: DevArtifact[];
+  /** Volumes não utilizados — nunca apagados automaticamente. */
+  unusedVolumes: DevArtifact[];
+}
+
+export interface DeveloperScanReport {
+  roots: DevRootReport[];
+  docker: DockerReport;
+}
+
+/** Analisa as pastas raiz escolhidas e mede os artefactos (só leitura). */
+export function analyzeDeveloperCaches(roots: string[]): Promise<DeveloperScanReport> {
+  return invoke<DeveloperScanReport>("analyze_developer_caches", { roots });
+}
+
+/** Apaga imagens Docker órfãs apenas pelos ids confirmados (nunca volumes). */
+export function deleteDockerImages(ids: string[]): Promise<DeleteItemResult[]> {
+  return invoke<DeleteItemResult[]>("delete_docker_images", { ids });
 }

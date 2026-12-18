@@ -546,6 +546,160 @@ main {
   margin-right: 0;
 }
 
+/* Etapa 6 — Vertente developer (FR-08/09/10) */
+
+.dev-hint {
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.dev-roots {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.dev-roots li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 6px 6px 12px;
+  min-height: 40px;
+}
+
+.dev-roots .path {
+  flex: 1;
+  min-width: 0;
+}
+
+.dev-root-remove {
+  min-width: 40px;
+  min-height: 40px;
+  flex-shrink: 0;
+}
+
+.dev-cards {
+  grid-template-columns: 1fr;
+}
+
+.dev-card {
+  min-width: 0;
+}
+
+.dev-root-path {
+  font-size: 13px;
+  color: var(--txt);
+}
+
+.dev-subtitle {
+  font-size: 13px;
+  margin: 12px 0 6px;
+  color: var(--txt);
+}
+
+.dev-type-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dev-type-total {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.dev-artifacts {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.dev-artifact {
+  border-top: 1px solid var(--line);
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.dev-artifact:first-child {
+  border-top: 0;
+}
+
+.dev-artifact label,
+.dev-nondeletable-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.dev-nondeletable-line {
+  cursor: default;
+}
+
+.dev-artifact input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--acc);
+}
+
+.dev-type {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--txt);
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.dev-artifact .path {
+  flex: 1;
+  min-width: 0;
+}
+
+.dev-size {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.dev-artifact-nondeletable .path,
+.dev-artifact-nondeletable .dev-type {
+  color: var(--dim);
+}
+
+.dev-reason {
+  flex-shrink: 0;
+  font-size: 12px;
+  max-width: 45%;
+}
+
+@media (max-width: 640px) {
+  .dev-type,
+  .dev-size {
+    white-space: normal;
+  }
+
+  .dev-nondeletable-line {
+    flex-wrap: wrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;

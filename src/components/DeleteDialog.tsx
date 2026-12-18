@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useDeletionPlan, type PlanItem } from "../state/cleanup";
-import { DELETE_DIALOG_MESSAGES, DELETE_STATUS_MESSAGES } from "../i18n/messages";
+import {
+  isDeletablePlanItem,
+  useDeletionPlan,
+  type PlanItem,
+} from "../state/cleanup";
+import {
+  DELETE_DIALOG_MESSAGES,
+  DELETE_STATUS_MESSAGES,
+  DEV_NOT_REMOVABLE_MESSAGES,
+} from "../i18n/messages";
 import { formatSize } from "../lib/format";
 
 /**
@@ -73,7 +81,7 @@ export function DeleteDialog() {
   const candidates = useDeletionPlan((state) => state.candidates);
   const checked = useDeletionPlan((state) => state.checked);
   const checkedItems = useMemo(
-    () => candidates.filter((item) => checked.has(item.path) && !item.protected),
+    () => candidates.filter((item) => checked.has(item.path) && isDeletablePlanItem(item)),
     [candidates, checked],
   );
   const checkedBytes = useMemo(
@@ -81,8 +89,14 @@ export function DeleteDialog() {
     [checkedItems],
   );
 
-  const groups = useMemo(() => groupByCategory(candidates.filter(isDeletable)), [candidates]);
-  const nonDeletable = useMemo(() => candidates.filter(isProtected), [candidates]);
+  const groups = useMemo(
+    () => groupByCategory(candidates.filter(isDeletablePlanItem)),
+    [candidates],
+  );
+  const nonDeletable = useMemo(
+    () => candidates.filter((item) => !isDeletablePlanItem(item)),
+    [candidates],
+  );
 
   if (!dialogOpen) return null;
 
@@ -123,7 +137,7 @@ export function DeleteDialog() {
                       <span className="path">{item.path}</span>
                       <span className="dim">
                         {" "}
-                        — {DELETE_DIALOG_MESSAGES.protectedReason}
+                        — {nonDeletableReason(item)}
                       </span>
                     </li>
                   ))}
@@ -177,7 +191,7 @@ export function DeleteDialog() {
                         <span className="path">{result.path}</span>
                         <span className="fail">
                           {" "}
-                          — {DELETE_STATUS_MESSAGES[result.status]}
+                          — {result.detail ?? DELETE_STATUS_MESSAGES[result.status]}
                         </span>
                       </li>
                     ))}
@@ -196,12 +210,13 @@ export function DeleteDialog() {
   );
 }
 
-function isDeletable(item: PlanItem): boolean {
-  return !item.protected;
-}
-
-function isProtected(item: PlanItem): boolean {
-  return item.protected;
+/** Motivo pelo qual um item não é apagável: o da remoção (ex.: volume
+ * Docker) quando existir, ou o caminho protegido por omissão. */
+function nonDeletableReason(item: PlanItem): string {
+  if (item.removal?.code === "notRemovable") {
+    return DEV_NOT_REMOVABLE_MESSAGES[item.removal.reason];
+  }
+  return DELETE_DIALOG_MESSAGES.protectedReason;
 }
 
 function groupByCategory(items: PlanItem[]): [string, PlanItem[]][] {

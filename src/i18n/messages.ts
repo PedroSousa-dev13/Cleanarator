@@ -1,6 +1,9 @@
 import type {
   CleanCategoryId,
   DeleteStatus,
+  DevArtifactType,
+  DevNotRemovableReason,
+  DockerUnavailableReason,
   InventoryErrorCode,
   ScanErrorCode,
   UninstallStatus,
@@ -147,6 +150,66 @@ export const SYSTEM_CLEAN_MESSAGES = {
   contextTitle: "Limpeza do Sistema",
   categoryError: "Não foi possível analisar esta categoria.",
   previewButton: "Pré-visualizar e confirmar…",
+  selectionSummary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
+  loadError: "Não foi possível analisar. Tenta novamente.",
+};
+
+// Etapa 6: Vertente developer — caches de build (FR-08/09/10)
+
+export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
+  rustTarget: "Pasta target (Rust/Cargo)",
+  nodeModules: "node_modules",
+  npmCache: "Cache npm",
+  pnpmStore: "Armazém pnpm (.pnpm-store)",
+  yarnCache: "Cache Yarn",
+  dockerImage: "Imagem Docker órfã (dangling)",
+  dockerVolume: "Volume Docker não utilizado",
+};
+
+export const DEV_NOT_REMOVABLE_MESSAGES: Record<DevNotRemovableReason, string> = {
+  manualConfirmation:
+    "Volume Docker: apagar pode perder dados — exige confirmação manual.",
+  protected: "Caminho protegido do Windows — nunca é apagado.",
+};
+
+export const DOCKER_UNAVAILABLE_MESSAGES: Record<DockerUnavailableReason, string> = {
+  notInstalled: "Docker não está instalado ou não está no PATH.",
+  daemonUnavailable: "O daemon do Docker não está a responder.",
+  commandFailed: "A Docker CLI devolveu um erro.",
+  timeout: "A Docker CLI não respondeu a tempo.",
+};
+
+export const DEVELOPER_MESSAGES = {
+  chooseFoldersButton: "Escolher pastas…",
+  addMoreButton: "Adicionar pastas…",
+  analyzeButton: "Analisar",
+  reanalyzeButton: "Analisar novamente",
+  analyzing: "A analisar as pastas escolhidas…",
+  intro:
+    "Só as pastas que escolhes são varridas — nunca o disco inteiro. Nada é apagado sem confirmação.",
+  noRootsTitle: "Ainda sem pastas escolhidas",
+  noRootsBody:
+    "Escolhe as pastas que queres analisar. A app só varre essas pastas — nunca o disco inteiro por defeito.",
+  rootsLabel: "Pastas raiz escolhidas",
+  removeRoot: (path: string) => `Remover a pasta ${path} da lista`,
+  emptyRootTitle: "Nada detetado nesta pasta",
+  emptyRootBody:
+    "Nenhum artefacto de build (target, node_modules, caches npm/pnpm/yarn) foi encontrado nesta pasta.",
+  rootError: "Não foi possível analisar esta pasta.",
+  accessDenied: "Sem permissão para ler esta pasta.",
+  summary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "artefacto" : "artefactos"} · ${size}`,
+  dockerTitle: "Docker",
+  dockerUnavailable: "Docker indisponível —",
+  dockerImagesTitle: "Imagens órfãs (dangling)",
+  dockerVolumesTitle: "Volumes não utilizados",
+  dockerVolumesNote:
+    "Os volumes não são apagados automaticamente: apagar um volume pode perder dados e exige confirmação manual.",
+  dockerNone: "Nada por limpar.",
+  selectAll: "Selecionar todos",
+  selectType: (type: string) => `Selecionar todos os artefactos do tipo ${type}`,
+  cleanButton: "Limpar selecionados…",
   selectionSummary: (count: number, size: string) =>
     `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
   loadError: "Não foi possível analisar. Tenta novamente.",
