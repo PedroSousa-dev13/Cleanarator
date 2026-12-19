@@ -13,15 +13,19 @@ import {
   type UninstallResult,
 } from "../api";
 import {
+  DELETE_DIALOG_MESSAGES,
   DELETE_STATUS_MESSAGES,
   INVENTORY_ERROR_MESSAGES,
   PROGRAMS_MESSAGES,
+  RESIDUALS_CATEGORY_LABEL,
   RESIDUAL_TYPE_LABELS,
   UNINSTALL_FAILURE_MESSAGES,
   UNINSTALL_MESSAGES,
   UNINSTALL_STATUS_MESSAGES,
 } from "../i18n/messages";
 import { Screen } from "../components/Screen";
+import { useLastOperation } from "../state/lastOperation";
+import { useResidualAnalysis } from "../state/residuals";
 
 type ProgramsState =
   | { kind: "loading" }
@@ -178,6 +182,8 @@ export function ProgramsScreen() {
     setReport(null);
     setPanel({ program, phase: "detecting" });
     const items = await detectResiduals(program.name);
+    // Guarda a última detecção para o Dashboard somar a categoria (FR-15).
+    useResidualAnalysis.getState().record(program.name, items);
     setPanel({ program, phase: "ready", items });
   }
 
@@ -234,9 +240,27 @@ export function ProgramsScreen() {
         folders.length > 0 ? deleteItems(folders) : Promise.resolve([]),
         registry.length > 0 ? deleteRegistryResiduals(registry) : Promise.resolve([]),
       ]);
+      const results = [...folderResults, ...registryResults];
+      // Regista a operação para o relatório da vista Relatório (FR-15): a
+      // categoria de cada item é o tipo de resíduo de que veio.
+      const categoryByPath = new Map(
+        chosen.map((item) => [item.path, RESIDUAL_TYPE_LABELS[item.residualType]]),
+      );
+      useLastOperation.getState().record({
+        finishedAt: Date.now(),
+        source: RESIDUALS_CATEGORY_LABEL,
+        items: results.map((result) => ({
+          category:
+            categoryByPath.get(result.path) ?? DELETE_DIALOG_MESSAGES.reportOtherCategory,
+          path: result.path,
+          freedBytes: result.freedBytes,
+          status: result.status,
+          detail: result.detail ?? null,
+        })),
+      });
       setReport({
         programName: panel.program.name,
-        results: [...folderResults, ...registryResults],
+        results,
       });
       setSelected(new Set());
     } finally {

@@ -23,7 +23,7 @@ export const VIEWS: Record<ViewId, View> = {
   dashboard: {
     label: "Dashboard",
     lede: "Espaço recuperável no teu computador. Nada é apagado sem confirmação.",
-    empty: "Sem análises. As categorias de espaço recuperável aparecem aqui na etapa 7.",
+    empty: "Analisa as categorias para veres o espaço recuperável.",
   },
   programas: {
     label: "Programas Instalados",
@@ -43,6 +43,6 @@ export const VIEWS: Record<ViewId, View> = {
   relatorio: {
     label: "Relatório",
     lede: "Espaço libertado pela última operação de limpeza.",
-    empty: "Ainda sem operações de limpeza. O relatório aparece aqui na etapa 7.",
+    empty: "Ainda sem operações de limpeza. O relatório da última operação aparece aqui.",
   },
 };

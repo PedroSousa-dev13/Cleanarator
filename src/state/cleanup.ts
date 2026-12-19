@@ -16,6 +16,8 @@ import {
   type DeleteItemResult,
   type DevRemoval,
 } from "../api";
+import { DELETE_DIALOG_MESSAGES } from "../i18n/messages";
+import { useLastOperation, type LastOperation } from "./lastOperation";
 
 // ---------- 1) Análise (cache da última varredura por categoria) ----------
 
@@ -160,7 +162,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     ),
 
   confirm: async () => {
-    const { candidates, checked, phase } = get();
+    const { candidates, checked, phase, contextTitle } = get();
     if (phase === "deleting") return;
     // Só o confirmado e apagável: protegidos e não apagáveis nunca saem daqui.
     const targets = candidates.filter(
@@ -193,6 +195,9 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
       ]);
       const results = [...filesystemResults, ...dockerResults];
       const deletedCount = results.filter((r) => r.status === "deleted").length;
+      // Regista a operação para o relatório da vista Relatório (FR-15): a
+      // categoria de cada item vem do plano que o construiu.
+      useLastOperation.getState().record(buildOperation(contextTitle, targets, results));
       // Não removemos os candidatos já apagados: a vista re-analisa ao fechar
       // o diálogo e a store é repovoada a partir da análise fresca.
       set({ phase: "done", results, lastDeletedCount: deletedCount });
@@ -205,3 +210,24 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     }
   },
 }));
+
+/** Constrói o registo da última operação (FR-15) juntando os resultados do
+ * executor com a categoria de cada item no plano confirmado. */
+function buildOperation(
+  source: string,
+  targets: PlanItem[],
+  results: DeleteItemResult[],
+): LastOperation {
+  const categoryByPath = new Map(targets.map((item) => [item.path, item.categoryLabel]));
+  return {
+    finishedAt: Date.now(),
+    source,
+    items: results.map((result) => ({
+      category: categoryByPath.get(result.path) ?? DELETE_DIALOG_MESSAGES.reportOtherCategory,
+      path: result.path,
+      freedBytes: result.freedBytes,
+      status: result.status,
+      detail: result.detail ?? null,
+    })),
+  };
+}

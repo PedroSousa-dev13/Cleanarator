@@ -14,3 +14,17 @@ export function formatSize(bytes: number): string {
 export function formatCount(value: number): string {
   return value.toLocaleString("pt-PT");
 }
+
+// Ano a 4 dígitos, por coerência com as datas de instalação (Programas).
+const dateTimeFormatter = new Intl.DateTimeFormat("pt-PT", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** Data/hora PT-PT curta (ex.: «18/12/2026, 14:30») a partir de ms epoch. */
+export function formatDateTime(ms: number): string {
+  return dateTimeFormatter.format(ms);
+}

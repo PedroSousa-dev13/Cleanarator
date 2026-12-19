@@ -227,3 +227,37 @@ export function analyzeDeveloperCaches(roots: string[]): Promise<DeveloperScanRe
 export function deleteDockerImages(ids: string[]): Promise<DeleteItemResult[]> {
   return invoke<DeleteItemResult[]>("delete_docker_images", { ids });
 }
+
+// Etapa 7: Dashboard e relatório (FR-15)
+
+export type ExportErrorCode = "invalidPath" | "io";
+
+export interface ExportError {
+  code: ExportErrorCode;
+}
+
+export interface ReportExportItem {
+  /** Categoria do item em PT-PT (ex.: «%TEMP% do utilizador»). */
+  category: string;
+  path: string;
+  /** Estado em PT-PT (mapeado da UI a partir de `DeleteStatus`). */
+  status: string;
+  freedBytes: number;
+  /** Motivo adicional do executor (ex.: stderr da CLI Docker), quando existir. */
+  reason: string | null;
+}
+
+export interface ReportExport {
+  /** Origem da operação (ex.: «Limpeza do Sistema»). */
+  source: string;
+  /** Data/hora da operação já formatada em PT-PT pela interface. */
+  finishedAt: string;
+  items: ReportExportItem[];
+}
+
+/** Exporta o relatório da última operação para `path` em CSV. O caminho vem
+ * do diálogo nativo de gravação — a escolha é do utilizador. Só escreve o
+ * ficheiro de relatório; nunca apaga nem modifica mais nada. */
+export function exportReportCsv(report: ReportExport, path: string): Promise<void> {
+  return invoke<void>("export_report_csv", { report, path });
+}

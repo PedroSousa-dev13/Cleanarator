@@ -215,6 +215,90 @@ export const DEVELOPER_MESSAGES = {
   loadError: "Não foi possível analisar. Tenta novamente.",
 };
 
+// Etapa 7: Dashboard e relatório (FR-15)
+
+/** Rótulo da categoria «Resíduos de desinstalação» — cartão do dashboard,
+ * origem da operação de remoção de resíduos. */
+export const RESIDUALS_CATEGORY_LABEL = "Resíduos de desinstalação";
+
+export const DASHBOARD_MESSAGES = {
+  intro:
+    "As tuas análises mais recentes, somadas por categoria. Nada é apagado sem a tua confirmação.",
+  inviteTitle: "Ainda sem análises",
+  inviteBody:
+    "Analisa as categorias para veres quanto espaço podes recuperar. Nada é apagado sem a tua confirmação.",
+  totalLabel: "Espaço recuperável",
+  totalHint:
+    "Só o que a app consegue limpar: exclui caminhos protegidos e itens que exigem confirmação manual.",
+  nothingTitle: "Nada por limpar de momento",
+  nothingBody:
+    "As análises não encontraram espaço recuperável — o sistema está limpo.",
+  nothingWithOperation: (size: string) =>
+    `A tua última operação já libertou ${size}.`,
+  lastOperation: (
+    date: string,
+    source: string,
+    size: string,
+    deleted: number,
+    failed: number,
+  ) =>
+    `Última operação: ${date} · ${source} · ${size} libertados · ${deleted} ${
+      deleted === 1 ? "item apagado" : "itens apagados"
+    } · ${failed} ${failed === 1 ? "falha" : "falhas"}`,
+  noOperations: "Ainda sem operações de limpeza.",
+  viewReport: "Ver relatório",
+  systemTitle: "Limpeza do Sistema",
+  systemHint: "Temporários e caches do sistema.",
+  developerTitle: "Limpeza Developer",
+  developerHint: "Caches de build nas pastas que escolhes.",
+  residualsTitle: RESIDUALS_CATEGORY_LABEL,
+  residualsHint: "Resíduos de programas já desinstalados.",
+  analyzeButton: "Analisar",
+  reanalyzeButton: "Analisar novamente",
+  analyzingSystem: "A analisar as categorias…",
+  analyzingDeveloper: "A analisar as pastas escolhidas…",
+  notAnalyzed: "Ainda não analisado.",
+  analyzeError: "Não foi possível analisar. Tenta novamente.",
+  noRootsYet: "Ainda sem pastas escolhidas.",
+  chooseFolders: "Escolher pastas…",
+  noResidualDetection:
+    "Ainda sem detecção de resíduos. A deteção corre por programa, em Programas Instalados.",
+  findResiduals: "Procurar resíduos",
+  residualFor: (name: string) => `Programa: ${name}`,
+  analyzedAt: (when: string) => `Analisado às ${when}`,
+  detectedAt: (when: string) => `Detetado às ${when}`,
+  itemsSummary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item" : "itens"} · ${size}`,
+  nothingInCategory: "Nada recuperável nesta categoria.",
+};
+
+export const REPORT_MESSAGES = {
+  emptyTitle: "Ainda sem operações de limpeza",
+  emptyBody:
+    "Assim que apagarres o primeiro item — numa limpeza do sistema, developer ou resíduos — o relatório da operação aparece aqui.",
+  title: "Relatório da última operação",
+  freed: (size: string) => `Espaço libertado: ${size}`,
+  summary: (deleted: number, failed: number) =>
+    `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${
+      failed === 1 ? "falha" : "falhas"
+    }`,
+  byCategory: "Detalhe por categoria",
+  categoryColumns: {
+    category: "Categoria",
+    deleted: "Apagados",
+    failed: "Falhas",
+    freed: "Espaço libertado",
+  },
+  failuresTitle: "Falhas",
+  failuresNone: "Sem falhas — todos os itens confirmados foram apagados.",
+  exportButton: "Exportar CSV…",
+  exportDialogTitle: "Exportar relatório",
+  exporting: "A exportar…",
+  exported: (path: string) => `Relatório exportado para ${path}.`,
+  exportErrorInvalidPath: "Caminho de exportação inválido.",
+  exportErrorIo: "Não foi possível escrever o ficheiro.",
+};
+
 export const DELETE_DIALOG_MESSAGES = {
   defaultTitle: "Confirmar eliminação",
   summary: (count: number, size: string) =>

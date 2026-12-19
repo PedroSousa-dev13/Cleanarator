@@ -706,3 +706,145 @@ main {
     transition: none !important;
   }
 }
+
+/* Etapa 7 — Dashboard e relatório (FR-15) */
+
+.dash-intro {
+  margin-bottom: 14px;
+}
+
+.dash-invite {
+  margin-bottom: 14px;
+}
+
+.dash-total {
+  margin-bottom: 14px;
+}
+
+.dash-total-label {
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.dash-total-value {
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--acc);
+  margin: 4px 0 6px;
+}
+
+.dash-total-value.dash-nothing {
+  font-size: 18px;
+  color: var(--ok);
+}
+
+.dash-total-hint {
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.dash-last-operation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+}
+
+.dash-last-operation .btn {
+  min-height: 40px;
+}
+
+.dash-card-status {
+  margin: 6px 0;
+}
+
+.dash-card-time {
+  font-size: 12px;
+}
+
+.report-total h3,
+.report-categories h3,
+.report-failures h3 {
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+.report-total {
+  margin-bottom: 14px;
+}
+
+.report-source {
+  font-size: 13px;
+}
+
+.report-freed {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ok);
+  margin: 6px 0;
+}
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.report-actions .btn {
+  min-height: 40px;
+}
+
+.report-categories {
+  margin-bottom: 14px;
+  padding: 0;
+}
+
+.report-categories h3 {
+  padding: 14px 16px 0;
+}
+
+.report-categories .table-wrap {
+  padding: 0 6px 6px;
+}
+
+table.report {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.report th,
+table.report td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+table.report th {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+table.report tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.report-failures ul {
+  list-style: none;
+}
+
+.report-failures li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.report-failures li:last-child {
+  border-bottom: 0;
+}

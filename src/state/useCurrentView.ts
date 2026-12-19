@@ -1,7 +1,16 @@
-import { useState } from "react";
+// Vista ativa (P-04): store partilhada para que o conteúdo das vistas
+// (dashboard, relatório) possa navegar sem prop drilling. A sidebar e o App
+// leem/do mesmo sítio.
+
+import { create } from "zustand";
 import type { ViewId } from "./navigation";
 
-export function useCurrentView(initial: ViewId = "dashboard") {
-  const [current, setCurrent] = useState<ViewId>(initial);
-  return { current, setCurrent };
+interface CurrentViewState {
+  current: ViewId;
+  setCurrent: (view: ViewId) => void;
 }
+
+export const useCurrentView = create<CurrentViewState>()((set) => ({
+  current: "dashboard",
+  setCurrent: (current) => set({ current }),
+}));
