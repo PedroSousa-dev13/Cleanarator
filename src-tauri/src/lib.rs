@@ -14,6 +14,7 @@ pub fn run() {
             commands::developer::delete_docker_images,
             commands::delete::delete_items,
             commands::inventory::list_installed_programs,
+            commands::report::export_report_csv,
             commands::uninstall::uninstall_program,
             commands::uninstall::detect_residuals,
             commands::uninstall::delete_registry_residuals,

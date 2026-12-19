@@ -3,6 +3,7 @@ pub mod delete;
 pub mod developer;
 pub mod docker;
 pub mod inventory;
+pub mod report;
 pub mod residuals;
 pub mod system_clean;
 pub mod scan;
