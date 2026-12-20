@@ -1,0 +1,850 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel2: #1d212b;
+  --line: #2a2f3a;
+  --txt: #e6e9ef;
+  --dim: #9aa3b2;
+  --acc: #4f8cff;
+  --ok: #3ecf8e;
+  --warn: #f5a524;
+  --danger: #f2555a;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--txt);
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+
+.app {
+  display: flex;
+  min-height: 100%;
+}
+
+aside {
+  width: 210px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  padding: 18px 12px;
+  flex-shrink: 0;
+}
+
+aside h1 {
+  font-size: 17px;
+  margin-bottom: 4px;
+}
+
+aside h1 span {
+  color: var(--acc);
+}
+
+aside .sub {
+  color: var(--dim);
+  font-size: 11px;
+  margin-bottom: 18px;
+}
+
+nav button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+nav button:hover {
+  background: var(--panel2);
+  color: var(--txt);
+}
+
+nav button.active {
+  background: var(--acc);
+  color: #fff;
+}
+
+nav button:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+main {
+  flex: 1;
+  padding: 22px 26px;
+  min-width: 0;
+}
+
+.screen h2 {
+  font-size: 19px;
+  margin-bottom: 4px;
+}
+
+.screen .lede {
+  color: var(--dim);
+  margin-bottom: 18px;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.panel.empty {
+  color: var(--dim);
+}
+
+.panel.loading {
+  color: var(--dim);
+}
+
+.panel.error {
+  border-color: var(--danger);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.toolbar .count {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.field > span {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.field input {
+  min-height: 40px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--txt);
+  font: inherit;
+  padding: 0 12px;
+}
+
+.field input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+.table-wrap {
+  padding: 0;
+  overflow-x: auto;
+}
+
+.programs {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.programs th,
+.programs td {
+  text-align: left;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.programs th {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.programs td {
+  vertical-align: top;
+}
+
+.programs td:nth-child(n + 3) {
+  white-space: nowrap;
+}
+
+.programs tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.programs tbody tr:hover {
+  background: var(--panel2);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .app {
+    flex-direction: column;
+  }
+
+  aside {
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  nav button {
+    width: auto;
+    margin-bottom: 0;
+  }
+
+  main {
+    padding: 16px;
+  }
+}
+/* Etapa 4 — desinstalação e resíduos */
+
+.programs td.actions {
+  white-space: nowrap;
+}
+
+.btn {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--txt);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  margin-right: 6px;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--acc);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, var(--panel2));
+}
+
+.row-status.ok {
+  color: var(--ok);
+}
+
+.row-status.fail {
+  color: var(--danger);
+}
+
+.residuals {
+  margin-top: 16px;
+}
+
+.residuals h3 {
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+
+.residual-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.residual-group legend {
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.residual-group ul {
+  list-style: none;
+}
+
+.residual-group li {
+  padding: 3px 0;
+}
+
+.path {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.residual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.residual-actions .preview {
+  color: var(--dim);
+}
+
+.residual-actions .buttons {
+  margin-left: auto;
+}
+
+.confirm {
+  margin-top: 12px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.confirm .buttons {
+  margin-top: 8px;
+}
+
+.report {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.report h4 {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.report ul {
+  list-style: none;
+  margin-top: 6px;
+}
+
+.report li {
+  padding: 2px 0;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.fail {
+  color: var(--danger);
+}
+
+/* Etapa 5 — Limpeza do Sistema + diálogo transversal (P-04) */
+
+.clean-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.clean-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.clean-card header {
+  margin-bottom: 8px;
+}
+
+.clean-card h3 {
+  font-size: 15px;
+}
+
+.clean-card p {
+  margin-bottom: 6px;
+}
+
+.clean-card .btn {
+  min-height: 40px;
+}
+
+.clean-locations {
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.clean-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.clean-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.clean-selection p {
+  color: var(--dim);
+}
+
+.clean-selection .btn {
+  margin-left: auto;
+  min-height: 40px;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 40;
+}
+
+.dialog {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  width: min(640px, 100%);
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.dialog h3 {
+  font-size: 16px;
+  margin-bottom: 8px;
+}
+
+.dialog-summary {
+  color: var(--dim);
+  margin-bottom: 12px;
+}
+
+.dialog-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.dialog-group legend {
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.dialog-group ul,
+.dialog-nondeletable ul {
+  list-style: none;
+}
+
+.dialog-group li,
+.dialog-nondeletable li {
+  padding: 4px 0;
+  min-height: 32px;
+}
+
+.dialog-group label,
+.dialog-nondeletable label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.dialog-group input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.dialog-nondeletable {
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.dialog-nondeletable h4 {
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.dialog-progress {
+  padding: 24px 0;
+}
+
+.dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.dialog-buttons .btn {
+  min-height: 40px;
+  margin-right: 0;
+}
+
+/* Etapa 6 — Vertente developer (FR-08/09/10) */
+
+.dev-hint {
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.dev-roots {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.dev-roots li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 6px 6px 12px;
+  min-height: 40px;
+}
+
+.dev-roots .path {
+  flex: 1;
+  min-width: 0;
+}
+
+.dev-root-remove {
+  min-width: 40px;
+  min-height: 40px;
+  flex-shrink: 0;
+}
+
+.dev-cards {
+  grid-template-columns: 1fr;
+}
+
+.dev-card {
+  min-width: 0;
+}
+
+.dev-root-path {
+  font-size: 13px;
+  color: var(--txt);
+}
+
+.dev-subtitle {
+  font-size: 13px;
+  margin: 12px 0 6px;
+  color: var(--txt);
+}
+
+.dev-type-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dev-type-total {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.dev-artifacts {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.dev-artifact {
+  border-top: 1px solid var(--line);
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.dev-artifact:first-child {
+  border-top: 0;
+}
+
+.dev-artifact label,
+.dev-nondeletable-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.dev-nondeletable-line {
+  cursor: default;
+}
+
+.dev-artifact input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--acc);
+}
+
+.dev-type {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--txt);
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.dev-artifact .path {
+  flex: 1;
+  min-width: 0;
+}
+
+.dev-size {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.dev-artifact-nondeletable .path,
+.dev-artifact-nondeletable .dev-type {
+  color: var(--dim);
+}
+
+.dev-reason {
+  flex-shrink: 0;
+  font-size: 12px;
+  max-width: 45%;
+}
+
+@media (max-width: 640px) {
+  .dev-type,
+  .dev-size {
+    white-space: normal;
+  }
+
+  .dev-nondeletable-line {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Etapa 7 — Dashboard e relatório (FR-15) */
+
+.dash-intro {
+  margin-bottom: 14px;
+}
+
+.dash-invite {
+  margin-bottom: 14px;
+}
+
+.dash-total {
+  margin-bottom: 14px;
+}
+
+.dash-total-label {
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.dash-total-value {
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--acc);
+  margin: 4px 0 6px;
+}
+
+.dash-total-value.dash-nothing {
+  font-size: 18px;
+  color: var(--ok);
+}
+
+.dash-total-hint {
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.dash-last-operation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+}
+
+.dash-last-operation .btn {
+  min-height: 40px;
+}
+
+.dash-card-status {
+  margin: 6px 0;
+}
+
+.dash-card-time {
+  font-size: 12px;
+}
+
+.report-total h3,
+.report-categories h3,
+.report-failures h3 {
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+.report-total {
+  margin-bottom: 14px;
+}
+
+.report-source {
+  font-size: 13px;
+}
+
+.report-freed {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ok);
+  margin: 6px 0;
+}
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.report-actions .btn {
+  min-height: 40px;
+}
+
+.report-categories {
+  margin-bottom: 14px;
+  padding: 0;
+}
+
+.report-categories h3 {
+  padding: 14px 16px 0;
+}
+
+.report-categories .table-wrap {
+  padding: 0 6px 6px;
+}
+
+table.report {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.report th,
+table.report td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+table.report th {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+table.report tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.report-failures ul {
+  list-style: none;
+}
+
+.report-failures li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.report-failures li:last-child {
+  border-bottom: 0;
+}
