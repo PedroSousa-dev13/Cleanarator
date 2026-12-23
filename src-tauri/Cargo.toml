@@ -1,0 +1,17 @@
+[package]
+name = "cleanarator"
+version = "0.1.0"
+description = "Cleanarator - Limpeza profunda para Windows"
+edition = "2021"
+rust-version = "1.77"
+
+[dependencies]
+tauri = { version = "2.0.6", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2.0.6", features = [] }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
