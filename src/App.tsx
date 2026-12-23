@@ -22,10 +22,16 @@ function App() {
   const { current, setCurrent } = useCurrentView();
   const ActiveScreen = SCREENS[current];
   return (
-    <div className="app">
+    <div className="app app-shell">
       <Sidebar current={current} onNavigate={setCurrent} />
-      <main>
+      <main className="app-main">
+        <header className="topbar">
+          <div className="topbar-context"><span>ESPAÇO DE TRABALHO</span><b>/</b>{VIEWS[current].label}</div>
+          <div className="topbar-status"><i /> Aplicação local <span>·</span> Windows</div>
+        </header>
+        <div className="main-content">
         <ActiveScreen />
+        </div>
       </main>
       {/* Diálogo de confirmação transversal (P-04): instância única para
           todas as vistas de limpeza. */}
@@ -33,5 +39,7 @@ function App() {
     </div>
   );
 }
+
+import { VIEWS } from "./state/navigation";
 
 export default App;

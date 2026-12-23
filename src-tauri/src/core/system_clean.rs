@@ -257,6 +257,25 @@ fn map_io_error(err: &std::io::Error) -> ScanError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "read-only smoke test of the current Windows user's real cleanup locations"]
+    fn windows_cleanup_read_only_smoke() {
+        let roots = super::SystemCleanRoots::from_environment();
+        let blocklist = super::Blocklist::windows_default();
+        let reports = super::analyze_system_clean(&roots, &blocklist);
+        assert_eq!(reports.len(), 5);
+        for report in reports {
+            println!(
+                "{:?}: locations={}, items={}, protected={}, error={:?}",
+                report.id,
+                report.locations.len(),
+                report.items.len(),
+                report.items.iter().filter(|item| item.protected).count(),
+                report.error,
+            );
+        }
+    }
+
     use super::*;
     use crate::core::delete::blocklist::Blocklist;
     use std::fs;

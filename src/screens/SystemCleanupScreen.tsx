@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Screen } from "../components/Screen";
 import { useSystemCleanAnalysis, useDeletionPlan } from "../state/cleanup";
 import {
@@ -16,6 +17,7 @@ const CONTEXT_TITLE = "Limpeza do Sistema";
  * seleção e pré-visualização obrigatória no diálogo transversal (P-04).
  * A vista nunca apaga: só mede e envia a lista confirmada pelo diálogo. */
 export function SystemCleanupScreen() {
+  const [storageError, setStorageError] = useState(false);
   const { status, reports, analyze } = useSystemCleanAnalysis();
   const { candidates, checked, dialogOpen, phase, setCandidates, openDialog } =
     useDeletionPlan();
@@ -46,12 +48,10 @@ export function SystemCleanupScreen() {
   }
 
   const hasResults = status === "done" && reports.length > 0;
-  const totalRecoverable = reports.reduce(
-    (total, report) => total + (report.fileCount > 0 ? report.totalBytes : 0),
-    0,
-  );
-  const nothingRecoverable =
-    hasResults && totalRecoverable === 0 && reports.every((r) => r.items.length === 0);
+  const incompleteScan = reports.some((report) => report.error !== null);
+  const allLocationsScanned = reports.every((report) => report.locations.length > 0);
+  const emptyScan = hasResults && !incompleteScan && allLocationsScanned &&
+    reports.every((report) => report.items.length === 0);
 
   const checkedCount = candidates.filter(
     (item) => !item.protected && checked.has(item.path),
@@ -87,22 +87,41 @@ export function SystemCleanupScreen() {
         )}
       </div>
 
-      {(status === "idle" || status === "error") && (
+      <section className="panel scan-notice" aria-labelledby="windows-storage-title">
+        <h3 id="windows-storage-title">Limpeza gerida pelo Windows</h3>
+        <p>Revê os ficheiros temporários do sistema e as opções de limpeza de atualizações em Armazenamento. O Windows apresenta as categorias disponíveis e pede confirmação antes da remoção.</p>
+        <button type="button" className="btn" onClick={async () => {
+          setStorageError(false);
+          try {
+            await openUrl("ms-settings:storagesense");
+          } catch {
+            setStorageError(true);
+          }
+        }}>Abrir Armazenamento do Windows</button>
+        {storageError && <p role="alert">Abre Definições → Sistema → Armazenamento → Ficheiros temporários.</p>}
+      </section>
+
+      {status === "idle" && (
         <p className="panel empty">
           <strong>{SYSTEM_CLEAN_MESSAGES.notAnalyzedTitle}. </strong>
           {SYSTEM_CLEAN_MESSAGES.notAnalyzedBody}
         </p>
       )}
 
-      {nothingRecoverable && (
+      {emptyScan && (
         <p className="panel empty">
           <strong>{SYSTEM_CLEAN_MESSAGES.emptyStateTitle}. </strong>
           {SYSTEM_CLEAN_MESSAGES.emptyStateBody}
         </p>
       )}
 
-      {hasResults && !nothingRecoverable && (
+      {hasResults && (
         <>
+          {incompleteScan && (
+            <p className="panel scan-notice" role="status">
+              A análise ficou incompleta. Podes rever os resultados das localizações analisadas.
+            </p>
+          )}
           <div className="clean-cards">
             {reports.map((report) => (
               <CategoryCard key={report.id} report={report} />
@@ -115,7 +134,7 @@ export function SystemCleanupScreen() {
             </p>
             <button
               type="button"
-              className="btn"
+              className="btn primary"
               disabled={checkedCount === 0 || dialogOpen}
               onClick={() => openDialog(CONTEXT_TITLE)}
             >
@@ -130,10 +149,10 @@ export function SystemCleanupScreen() {
 
 function CategoryCard({ report }: { report: CategoryReport }) {
   const { setCategoryChecked, candidates, checked } = useDeletionPlan();
-  const openDialog = useDeletionPlan((state) => state.openDialog);
   const label = SYSTEM_CLEAN_CATEGORY_LABELS[report.id];
   const deletable = report.items.filter((item) => !item.protected);
   const protectedCount = report.items.length - deletable.length;
+  const selectableBytes = deletable.reduce((total, item) => total + item.sizeBytes, 0);
   const allChecked =
     deletable.length > 0 && deletable.every((item) => checked.has(item.path));
   const inPlan = candidates.some((item) => item.categoryId === report.id);
@@ -150,17 +169,19 @@ function CategoryCard({ report }: { report: CategoryReport }) {
           {SYSTEM_CLEAN_MESSAGES.categoryError}{" "}
           {SCAN_ERROR_MESSAGES[report.error.code]}
         </p>
-      ) : (
+      ) : report.locations.length === 0 ? (
+        <p className="dim">Nenhuma localização analisada.</p>
+      ) : null}
+      {report.locations.length > 0 && (
         <>
           <p>
             {SYSTEM_CLEAN_MESSAGES.filesSummary(report.fileCount, formatSize(report.totalBytes))}
           </p>
-          {report.locations.length > 0 && (
-            <p className="dim clean-locations">
-              {SYSTEM_CLEAN_MESSAGES.locationsLabel}:{" "}
-              {report.locations.join(", ")}
-            </p>
-          )}
+          <p><strong>{formatSize(selectableBytes)}</strong> em itens selecionáveis</p>
+          <details className="clean-locations">
+            <summary>{SYSTEM_CLEAN_MESSAGES.locationsLabel} ({report.locations.length})</summary>
+            <ul>{report.locations.map((location) => <li key={location}>{location}</li>)}</ul>
+          </details>
           {protectedCount > 0 && (
             <p className="dim">
               {protectedCount}{" "}
@@ -179,15 +200,6 @@ function CategoryCard({ report }: { report: CategoryReport }) {
               />{" "}
               {SYSTEM_CLEAN_MESSAGES.selectAll}
             </label>
-          )}
-          {deletable.length > 0 && inPlan && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => openDialog(CONTEXT_TITLE)}
-            >
-              {SYSTEM_CLEAN_MESSAGES.previewButton}
-            </button>
           )}
         </>
       )}
