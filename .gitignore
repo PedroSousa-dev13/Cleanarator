@@ -29,3 +29,9 @@ dist-ssr
 # Agent workspace (see AGENTS.md)
 .agent/PLAN.md
 .agent/STATE.md
+.workbuddy-ai/
+
+# Artefactos locais e pastas temporárias
+.mvp-run/
+src-dist/
+.ui-audit/
