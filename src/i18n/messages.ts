@@ -158,16 +158,24 @@ export const SYSTEM_CLEAN_MESSAGES = {
 // Etapa 6: Vertente developer — caches de build (FR-08/09/10)
 
 export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
-  rustTarget: "Pasta target (Rust/Cargo)",
+  rustTarget: "Compilação Rust (target)",
+  cargoArchives: "Pacotes comprimidos do Cargo",
+  cargoSources: "Código extraído das dependências Cargo",
+  pipCache: "Cache pip",
+  pythonBytecode: "Bytecode Python (__pycache__)",
+  gradleCache: "Caches de compilação Gradle",
+  nugetCache: "Cache HTTP do NuGet",
+  nextCache: "Cache de compilação Next.js",
   nodeModules: "node_modules",
   npmCache: "Cache npm",
-  pnpmStore: "Armazém pnpm (.pnpm-store)",
+  pnpmStore: "Armazém pnpm",
   yarnCache: "Cache Yarn",
   dockerImage: "Imagem Docker órfã (dangling)",
   dockerVolume: "Volume Docker não utilizado",
 };
 
 export const DEV_NOT_REMOVABLE_MESSAGES: Record<DevNotRemovableReason, string> = {
+  unverifiedTarget: "A pasta target não foi identificada como uma compilação do Cargo. Apenas para consulta.",
   manualConfirmation:
     "Volume Docker: apagar pode perder dados — exige confirmação manual.",
   protected: "Caminho protegido do Windows — nunca é apagado.",

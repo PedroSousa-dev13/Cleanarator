@@ -196,6 +196,13 @@ export function deleteRegistryResiduals(
 
 export type DevArtifactType =
   | "rustTarget"
+  | "cargoArchives"
+  | "cargoSources"
+  | "gradleCache"
+  | "nugetCache"
+  | "pipCache"
+  | "pythonBytecode"
+  | "nextCache"
   | "nodeModules"
   | "npmCache"
   | "pnpmStore"
@@ -203,7 +210,7 @@ export type DevArtifactType =
   | "dockerImage"
   | "dockerVolume";
 
-export type DevNotRemovableReason = "manualConfirmation" | "protected";
+export type DevNotRemovableReason = "manualConfirmation" | "unverifiedTarget" | "protected";
 
 /** Como um artefacto pode ser removido; não apagáveis nunca chegam ao executor. */
 export type DevRemoval =
@@ -243,7 +250,7 @@ export interface DockerReport {
 
 export interface DeveloperScanReport {
   roots: DevRootReport[];
-  docker: DockerReport;
+  docker: DockerReport | null;
 }
 
 /** Analisa as pastas raiz escolhidas e mede os artefactos (só leitura). */
@@ -251,7 +258,17 @@ export function analyzeDeveloperCaches(
   roots: string[],
 ): Promise<DeveloperScanReport> {
   if (isDemo) return demo.developer(roots);
-  return invoke<DeveloperScanReport>("analyze_developer_caches", { roots });
+  return invoke<DeveloperScanReport>("analyze_developer_caches", { roots, projectsOnly: true });
+}
+
+export async function analyzeGlobalCaches(): Promise<DeveloperScanReport> {
+  const roots = isDemo ? await demo.globalCaches() : await invoke<DevRootReport[]>("analyze_global_caches");
+  return { roots, docker: null };
+}
+
+export async function analyzeDocker(): Promise<DeveloperScanReport> {
+  const docker = isDemo ? await demo.docker() : await invoke<DockerReport>("analyze_docker");
+  return { roots: [], docker };
 }
 
 /** Apaga imagens Docker órfãs apenas pelos ids confirmados (nunca volumes). */

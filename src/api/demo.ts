@@ -4,6 +4,9 @@ import type {
   CleanCategoryId,
   DeleteItemResult,
   DeveloperScanReport,
+  DevRootReport,
+  DockerReport,
+  DevArtifactType,
   DiskReport,
   InstalledProgram,
   Residual,
@@ -142,6 +145,61 @@ export async function system(): Promise<CategoryReport[]> {
     ),
   ];
 }
+export async function globalCaches(): Promise<DevRootReport[]> {
+  await wait();
+  const dirs: [DevArtifactType, string, number][] = [
+    ["cargoArchives", ".cargo\\registry\\cache", 1380],
+    ["cargoSources", ".cargo\\registry\\src", 3410],
+    ["npmCache", "AppData\\Local\\npm-cache\\_cacache", 1720],
+    ["pnpmStore", "AppData\\Local\\pnpm\\store", 812],
+    ["pipCache", "AppData\\Local\\pip\\Cache", 560],
+    ["gradleCache", ".gradle\\caches", 2230],
+    ["nugetCache", "AppData\\Local\\NuGet\\v3-cache", 302],
+  ];
+  return dirs
+    .map(([artifactType, suffix, size]) => {
+      const path = "C:\\Users\\Demo\\" + suffix;
+      return {
+        path,
+        error: null,
+        artifacts: [
+          {
+            ...item(path, size),
+            artifactType,
+            protected: false,
+            removal: { code: "filesystem" as const },
+          },
+        ],
+      };
+    })
+    .filter(remaining);
+}
+
+export async function docker(): Promise<DockerReport> {
+  await wait();
+  return {
+    available: true,
+    reason: null,
+    detail: null,
+    danglingImages: [
+      {
+        ...item("sha256:demo-api", 610),
+        artifactType: "dockerImage" as const,
+        protected: false,
+        removal: { code: "dockerImage" as const },
+      },
+    ].filter(remaining),
+    unusedVolumes: [
+      {
+        ...item("base-dados-local", 345),
+        artifactType: "dockerVolume",
+        protected: false,
+        removal: { code: "notRemovable", reason: "manualConfirmation" },
+      },
+    ],
+  };
+}
+
 export async function developer(roots: string[]): Promise<DeveloperScanReport> {
   await wait();
   return {
@@ -150,6 +208,14 @@ export async function developer(roots: string[]): Promise<DeveloperScanReport> {
       error: null,
       artifacts: (
         [
+          {
+            ...item(path + "\\web\\.next\\cache", 865),
+            artifactType: "nextCache",
+          },
+          {
+            ...item(path + "\\api\\__pycache__", 39),
+            artifactType: "pythonBytecode",
+          },
           {
             ...item(path + "\\web\\node_modules", 684),
             artifactType: "nodeModules",
@@ -167,13 +233,7 @@ export async function developer(roots: string[]): Promise<DeveloperScanReport> {
           removal: { code: "filesystem" },
         })),
     })),
-    docker: {
-      available: false,
-      reason: "notInstalled",
-      detail: null,
-      danglingImages: [],
-      unusedVolumes: [],
-    },
+    docker: null,
   };
 }
 export async function remove(paths: string[]): Promise<DeleteItemResult[]> {

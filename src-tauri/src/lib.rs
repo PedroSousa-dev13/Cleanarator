@@ -13,6 +13,8 @@ pub fn run() {
             commands::scan::analyze_disk,
             commands::scan::cancel_disk_scan,
             commands::system_clean::analyze_system_clean,
+            commands::developer::analyze_global_caches,
+            commands::developer::analyze_docker,
             commands::developer::analyze_developer_caches,
             commands::developer::delete_docker_images,
             commands::delete::delete_items,

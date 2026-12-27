@@ -1,25 +1,6 @@
-import {
-  LayoutDashboard,
-  PackageMinus,
-  BrushCleaning,
-  ChartPie,
-  SquareTerminal,
-  History,
-  Settings,
-  Monitor,
-  X,
-} from "lucide-react";
-import { VIEWS, type ViewId } from "../state/navigation";
+import { Monitor, X } from "lucide-react";
+import { GROUPS, VIEWS, type ViewId } from "../state/navigation";
 import { isDemo } from "../api";
-const icons = {
-  dashboard: LayoutDashboard,
-  programas: PackageMinus,
-  sistema: BrushCleaning,
-  disco: ChartPie,
-  developer: SquareTerminal,
-  relatorio: History,
-  settings: Settings,
-};
 export function Sidebar({
   current,
   onNavigate,
@@ -30,7 +11,7 @@ export function Sidebar({
   close: () => void;
 }) {
   function link(id: ViewId) {
-    const Icon = icons[id];
+    const Icon = VIEWS[id].icon;
     return (
       <button
         key={id}
@@ -53,15 +34,12 @@ export function Sidebar({
         </button>
       </div>
       <nav aria-label="Navegação principal">
-        {link("dashboard")}
-        <div className="caption">Ferramentas</div>
-        {link("programas")}
-        {link("sistema")}
-        {link("disco")}
-        {link("developer")}
-        <div className="caption">Gestão</div>
-        {link("relatorio")}
-        {link("settings")}
+        {GROUPS.map((group) => (
+          <div key={group.label}>
+            {group.label && <div className="caption">{group.label}</div>}
+            {group.views.map(link)}
+          </div>
+        ))}
       </nav>
       <div className="device">
         <Monitor />

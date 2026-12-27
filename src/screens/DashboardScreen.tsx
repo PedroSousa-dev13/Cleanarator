@@ -120,6 +120,7 @@ export function DashboardScreen() {
               disk ? `${formatSize(disk.freeBytes)} livres` : "Explorar pastas",
               "Explorar disco",
             ],
+            ["developer", "Caches e compilações", "Analisar caches"],
           ] as const
         ).map(([id, caption, action]) => (
           <button

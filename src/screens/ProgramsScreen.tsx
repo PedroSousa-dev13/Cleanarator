@@ -1,3 +1,4 @@
+import { useCurrentView } from "../state/useCurrentView";
 import { useState, useEffect, useRef } from "react";
 import { ArrowUpDown, PackageMinus, RefreshCw, Search } from "lucide-react";
 import {
@@ -37,11 +38,15 @@ const command = (app: InstalledProgram) =>
 export function ProgramsScreen() {
   const { programs, inventory, error, loading } = useWorkspace();
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<SortKey>("name");
-  const [asc, setAsc] = useState(true);
+  const {section, setCurrent} = useCurrentView();
+  const [column, setColumn] = useState<SortKey>("name");
+  const [ascending, setAscending] = useState(true);
+  const sort = section === "size" ? "sizeBytes" : section === "date" ? "installDate" : column;
+  const asc = section === "installed" && ascending;
   const [selected, select] = useState<InstalledProgram>();
   const [wizard, setWizard] = useState<"confirm" | "preview">();
   const matches = programs
+    .filter(p => section === "installed" || p[sort] !== null)
     .filter((p) =>
       key([p.name, p.publisher, p.version].join(" ")).includes(
         key(query.trim()),
@@ -125,8 +130,9 @@ export function ProgramsScreen() {
                     >
                       <button
                         onClick={() => {
-                          setAsc(sort === k ? !asc : k !== "sizeBytes");
-                          setSort(k);
+                          setCurrent("programas");
+                          setAscending(sort === k ? !asc : k !== "sizeBytes");
+                          setColumn(k);
                         }}
                       >
                         {columns[k]} {sort === k && <ArrowUpDown />}

@@ -45,9 +45,9 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     developer, relatorio); registered in `src/App.tsx` `SCREENS` map
   - `src/components/` — shared presentational components (`Sidebar`, `Screen`,
     `DeleteDialog` — cross-screen confirmation dialog, single instance)
-  - `src/state/` — zustand stores: `navigation.ts` (`ViewId` + view labels),
+  - `src/state/` — zustand stores: `navigation.ts` (`VIEWS` and `GROUPS` feed Sidebar, Screen and ToolFinder),
     `useCurrentView.ts` (active view), `cleanup.ts` (selection + confirm-dialog
-    state), `developer.ts` (chosen roots + analysis)
+    state), `developer.ts` (separate global cache, project and Docker scans; no developer preselection)
   - `src/api/commands.ts` — `invoke` wrappers and event listeners; ALL shared
     IPC types live here (snake_case→camelCase payloads). `src/api/index.ts`
     re-exports.
@@ -102,15 +102,13 @@ with frozen lockfiles: `npm ci` + `cargo fetch`). It is idempotent.
 
 ## Project-Specific Notes
 
-- Canonical branch for work/PRs: `cleanarator-mvp` (`main` holds only the
-  initial scaffold commit). Remote: GitLab — merge by squash only after the
-  project quality gate (per project rules); never merge directly to `main`.
+- Target `main` via a GitLab merge request. Use squash after the project quality gate.
+  For a manual release, verify the merged tree matches the tested branch and tag the merge commit.
 - Windows-first: registry via `winreg`; the delete blocklist
   (`src-tauri/src/core/delete/blocklist.rs`) is a safety boundary — never widen
   it; protected paths must stay non-deletable.
 - `README.md` (PT-PT) is the human-facing doc, this file the agent-facing one.
-  MVP progress is 8 sequential etapas, tracked in the project Obsidian vault;
-  this tree is at Etapa 6 (developer cleanup + Docker).
+  Refresh `docs/screenshots/` from the browser demo only, never from a real user profile.
 - No ESLint/Prettier and no frontend test runner configured yet — verification
   is `tsc --noEmit` + `npm run build` + `cargo test`. Don't add tooling unless
   the task asks.

@@ -1,5 +1,6 @@
 import { isDemo } from "../api";
-import { useEffect, useState } from "react";
+import { useCurrentView } from "../state/useCurrentView";
+import { useEffect, useState, useMemo } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Screen } from "../components/Screen";
 import { useSystemCleanAnalysis, useDeletionPlan } from "../state/cleanup";
@@ -19,7 +20,19 @@ const CONTEXT_TITLE = "Limpeza do sistema";
  * A vista nunca apaga: só mede e envia a lista confirmada pelo diálogo. */
 export function SystemCleanupScreen() {
   const [storageError, setStorageError] = useState(false);
-  const { status, reports, analyze } = useSystemCleanAnalysis();
+  const section = useCurrentView((s) => s.section);
+  const { status, reports: all, analyze } = useSystemCleanAnalysis();
+  const reports = useMemo(
+    () =>
+      all.filter(
+        (r) =>
+          section === "all" ||
+          r.id === section ||
+          (section === "windows" &&
+            (r.id === "systemTemp" || r.id === "windowsUpdateTemp")),
+      ),
+    [all, section],
+  );
   const { candidates, checked, dialogOpen, setCandidates, openDialog } =
     useDeletionPlan();
 
@@ -128,44 +141,49 @@ export function SystemCleanupScreen() {
             ))}
           </div>
 
-          <div className="clean-selection">
-            <p role="status" aria-live="polite">
-              {SYSTEM_CLEAN_MESSAGES.selectionSummary(
-                checkedCount,
-                formatSize(checkedBytes),
-              )}
-            </p>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={checkedCount === 0 || dialogOpen}
-              onClick={() => openDialog(CONTEXT_TITLE)}
-            >
-              {SYSTEM_CLEAN_MESSAGES.previewButton}
-            </button>
-          </div>
+          {section !== "windows" && (
+            <div className="clean-selection">
+              <p role="status" aria-live="polite">
+                {SYSTEM_CLEAN_MESSAGES.selectionSummary(
+                  checkedCount,
+                  formatSize(checkedBytes),
+                )}
+              </p>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={checkedCount === 0 || dialogOpen}
+                onClick={() => openDialog(CONTEXT_TITLE)}
+              >
+                {SYSTEM_CLEAN_MESSAGES.previewButton}
+              </button>
+            </div>
+          )}
         </>
       )}
-      <div className="panel windows">
-        <h3>Armazenamento do Windows</h3>
-        <p className="dim">
-          Os temporários protegidos e as atualizações são geridos pelo Windows.
-        </p>
-        {isDemo || storageError ? (
-          <p>Definições → Sistema → Armazenamento → Ficheiros temporários</p>
-        ) : (
-          <button
-            className="text"
-            onClick={() =>
-              openUrl("ms-settings:storagesense").catch(() =>
-                setStorageError(true),
-              )
-            }
-          >
-            Abrir Armazenamento do Windows ↗
-          </button>
-        )}
-      </div>
+      {(section === "all" || section === "windows") && (
+        <div className="panel windows">
+          <h3>Armazenamento do Windows</h3>
+          <p className="dim">
+            Os temporários protegidos e as atualizações são geridos pelo
+            Windows.
+          </p>
+          {isDemo || storageError ? (
+            <p>Definições → Sistema → Armazenamento → Ficheiros temporários</p>
+          ) : (
+            <button
+              className="text"
+              onClick={() =>
+                openUrl("ms-settings:storagesense").catch(() =>
+                  setStorageError(true),
+                )
+              }
+            >
+              Abrir Armazenamento do Windows ↗
+            </button>
+          )}
+        </div>
+      )}
     </Screen>
   );
 }

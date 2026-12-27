@@ -1,16 +1,20 @@
-// Vista ativa (P-04): store partilhada para que o conteúdo das vistas
-// (dashboard, relatório) possa navegar sem prop drilling. A sidebar e o App
-// leem/do mesmo sítio.
-
 import { create } from "zustand";
-import type { ViewId } from "./navigation";
+import { VIEWS, type SectionId, type ViewId } from "./navigation";
 
 interface CurrentViewState {
   current: ViewId;
-  setCurrent: (view: ViewId) => void;
+  section: SectionId;
+  setCurrent: (view: ViewId, section?: SectionId) => void;
 }
 
 export const useCurrentView = create<CurrentViewState>()((set) => ({
   current: "dashboard",
-  setCurrent: (current) => set({ current }),
+  section: "overview",
+  setCurrent: (current, section) => {
+    const sections = VIEWS[current].sections;
+    set({
+      current,
+      section: (sections.find((s) => s.id === section) ?? sections[0]).id,
+    });
+  },
 }));

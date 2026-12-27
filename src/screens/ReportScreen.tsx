@@ -1,3 +1,4 @@
+import { useCurrentView } from "../state/useCurrentView";
 import { useMemo, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Screen } from "../components/Screen";
@@ -19,6 +20,7 @@ type ExportState =
  * Só leitura: nenhuma ação daqui apaga nada. */
 export function ReportScreen() {
   const { operation, history, select, storageError } = useLastOperation();
+  const details = useCurrentView((s) => s.section === "items");
   const uninstall = operation?.source.startsWith("Desinstalação");
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
 
@@ -89,7 +91,11 @@ export function ReportScreen() {
 
   return (
     <Screen id="relatorio">
-      {storageError && <p className="fail" role="alert">{storageError}</p>}
+      {storageError && (
+        <p className="fail" role="alert">
+          {storageError}
+        </p>
+      )}
       <select
         aria-label="Operação"
         value={history.indexOf(operation)}
@@ -104,108 +110,150 @@ export function ReportScreen() {
           </option>
         ))}
       </select>
-      <section className="panel report-total" aria-live="polite">
-        <h3>{REPORT_MESSAGES.title}</h3>
-        <p className="dim report-source">
-          {operation.source} · {formatDateTime(operation.finishedAt)}
-        </p>
-        <p className="report-freed">
-          {uninstall
-            ? summary.failedCount
-              ? "Desinstalação não confirmada"
-              : "Desinstalação concluída"
-            : REPORT_MESSAGES.freed(formatSize(summary.freedBytes))}
-        </p>
-        {!uninstall && (
-          <p>
-            {REPORT_MESSAGES.summary(summary.deletedCount, summary.failedCount)}
-          </p>
-        )}
-
-        {operation.items.filter(item => item.detail?.startsWith("Cópia: ")).map(item => (
-          <p className="path" key={item.path}>{item.path} — {item.detail}</p>
-        ))}
-        <div className="report-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={exportState.kind === "saving"}
-            onClick={() => void handleExport()}
-          >
-            {REPORT_MESSAGES.exportButton}
-          </button>
-          {exportState.kind === "saving" && (
-            <p role="status" aria-live="polite" className="dim">
-              {REPORT_MESSAGES.exporting}
-            </p>
-          )}
-          {exportState.kind === "done" && (
-            <p role="status" aria-live="polite" className="ok">
-              {REPORT_MESSAGES.exported(exportState.path)}
-            </p>
-          )}
-          {exportState.kind === "error" && (
-            <p role="alert" className="fail">
-              {exportState.code === "invalidPath"
-                ? REPORT_MESSAGES.exportErrorInvalidPath
-                : REPORT_MESSAGES.exportErrorIo}
-            </p>
-          )}
-        </div>
-      </section>
-
-      {!uninstall && (
-        <section className="panel report-categories">
-          <h3>{REPORT_MESSAGES.byCategory}</h3>
-          <div className="table-wrap">
-            <table className="report">
-              <thead>
-                <tr>
-                  <th scope="col">
-                    {REPORT_MESSAGES.categoryColumns.category}
-                  </th>
-                  <th scope="col">{REPORT_MESSAGES.categoryColumns.deleted}</th>
-                  <th scope="col">{REPORT_MESSAGES.categoryColumns.failed}</th>
-                  <th scope="col">{REPORT_MESSAGES.categoryColumns.freed}</th>
+      {details ? (
+        <div className="panel table-wrap">
+          <table className="report">
+            <thead>
+              <tr>
+                <th>Categoria</th>
+                <th>Item</th>
+                <th>Estado</th>
+                <th>Libertado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {operation.items.map((item, i) => (
+                <tr key={i}>
+                  <td>{item.category}</td>
+                  <td className="path">{item.path}</td>
+                  <td>
+                    {DELETE_STATUS_MESSAGES[item.status]} {item.detail}
+                  </td>
+                  <td>{formatSize(item.freedBytes)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {summary.byCategory.map((group) => (
-                  <tr key={group.category}>
-                    <td>{group.category}</td>
-                    <td>{group.deleted}</td>
-                    <td className={group.failed > 0 ? "fail" : undefined}>
-                      {group.failed}
-                    </td>
-                    <td>{formatSize(group.freedBytes)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          <section className="panel report-total" aria-live="polite">
+            <h3>{REPORT_MESSAGES.title}</h3>
+            <p className="dim report-source">
+              {operation.source} · {formatDateTime(operation.finishedAt)}
+            </p>
+            <p className="report-freed">
+              {uninstall
+                ? summary.failedCount
+                  ? "Desinstalação não confirmada"
+                  : "Desinstalação concluída"
+                : REPORT_MESSAGES.freed(formatSize(summary.freedBytes))}
+            </p>
+            {!uninstall && (
+              <p>
+                {REPORT_MESSAGES.summary(
+                  summary.deletedCount,
+                  summary.failedCount,
+                )}
+              </p>
+            )}
 
-      <section className="panel report-failures" aria-live="polite">
-        <h3>{REPORT_MESSAGES.failuresTitle}</h3>
-        {summary.failures.length === 0 ? (
-          <p className="dim">
-            {uninstall ? "Sem falhas." : REPORT_MESSAGES.failuresNone}
-          </p>
-        ) : (
-          <ul>
-            {summary.failures.map((item) => (
-              <li key={item.path}>
-                <span className="path">{item.path}</span>
-                <span className="dim">
-                  {" "}
-                  — {item.detail ?? DELETE_STATUS_MESSAGES[item.status]}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+            {operation.items
+              .filter((item) => item.detail?.startsWith("Cópia: "))
+              .map((item) => (
+                <p className="path" key={item.path}>
+                  {item.path} — {item.detail}
+                </p>
+              ))}
+            <div className="report-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={exportState.kind === "saving"}
+                onClick={() => void handleExport()}
+              >
+                {REPORT_MESSAGES.exportButton}
+              </button>
+              {exportState.kind === "saving" && (
+                <p role="status" aria-live="polite" className="dim">
+                  {REPORT_MESSAGES.exporting}
+                </p>
+              )}
+              {exportState.kind === "done" && (
+                <p role="status" aria-live="polite" className="ok">
+                  {REPORT_MESSAGES.exported(exportState.path)}
+                </p>
+              )}
+              {exportState.kind === "error" && (
+                <p role="alert" className="fail">
+                  {exportState.code === "invalidPath"
+                    ? REPORT_MESSAGES.exportErrorInvalidPath
+                    : REPORT_MESSAGES.exportErrorIo}
+                </p>
+              )}
+            </div>
+          </section>
+
+          {!uninstall && (
+            <section className="panel report-categories">
+              <h3>{REPORT_MESSAGES.byCategory}</h3>
+              <div className="table-wrap">
+                <table className="report">
+                  <thead>
+                    <tr>
+                      <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.category}
+                      </th>
+                      <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.deleted}
+                      </th>
+                      <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.failed}
+                      </th>
+                      <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.freed}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.byCategory.map((group) => (
+                      <tr key={group.category}>
+                        <td>{group.category}</td>
+                        <td>{group.deleted}</td>
+                        <td className={group.failed > 0 ? "fail" : undefined}>
+                          {group.failed}
+                        </td>
+                        <td>{formatSize(group.freedBytes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          <section className="panel report-failures" aria-live="polite">
+            <h3>{REPORT_MESSAGES.failuresTitle}</h3>
+            {summary.failures.length === 0 ? (
+              <p className="dim">
+                {uninstall ? "Sem falhas." : REPORT_MESSAGES.failuresNone}
+              </p>
+            ) : (
+              <ul>
+                {summary.failures.map((item) => (
+                  <li key={item.path}>
+                    <span className="path">{item.path}</span>
+                    <span className="dim">
+                      {" "}
+                      — {item.detail ?? DELETE_STATUS_MESSAGES[item.status]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
     </Screen>
   );
 }

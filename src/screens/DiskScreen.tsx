@@ -83,8 +83,9 @@ export function DiskScreen() {
   const [trail, setTrail] = useState<string[]>([]);
   const [loading, setLoading] = useState("");
   const [error, setError] = useState("");
-  const [files, setFiles] = useState(false);
+  const files = useCurrentView(s => s.section === "files");
   const [selected, setSelected] = useState("");
+  useEffect(() => setSelected(""), [files]);
   const seq = useRef(0);
   async function scan(paths: string[]) {
     const path = paths[paths.length - 1];
@@ -96,7 +97,6 @@ export function DiskScreen() {
       if (seq.current === id) {
         setReport(result);
         setTrail(paths);
-        setFiles(false);
         setSelected("");
       }
     } catch {
@@ -197,21 +197,6 @@ export function DiskScreen() {
               {report.omitted} itens menores omitidos da lista.
             </p>
           )}
-          <div className="actions">
-            {["Conteúdo da pasta", "Maiores ficheiros"].map((label, i) => (
-              <button
-                className="btn"
-                key={label}
-                aria-pressed={files === !!i}
-                onClick={() => {
-                  setFiles(!!i);
-                  setSelected("");
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           {list.length === 0 ? (
             <p className="panel">Sem itens visíveis nesta pasta.</p>
           ) : (

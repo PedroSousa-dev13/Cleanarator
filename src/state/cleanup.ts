@@ -101,7 +101,7 @@ interface DeletionPlanState {
   /** Caminhos efetivamente apagados na última operação (para re-análise). */
   lastDeletedCount: number;
 
-  setCandidates: (items: PlanItem[]) => void;
+  setCandidates: (items: PlanItem[], preselect?: boolean) => void;
   toggleItem: (path: string) => void;
   setCategoryChecked: (categoryId: string, checked: boolean) => void;
   openDialog: (contextTitle: string) => void;
@@ -119,7 +119,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
   results: null,
   lastDeletedCount: 0,
 
-  setCandidates: (input) => {
+  setCandidates: (input, preselect = true) => {
     const items = [...new Map(input.map((item) => [item.path, item])).values()];
     set({
       candidates: items,
@@ -128,7 +128,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
         items
           .filter(
             (item) =>
-              isDeletablePlanItem(item) && item.categoryId !== "recycleBin",
+              preselect && isDeletablePlanItem(item) && item.categoryId !== "recycleBin",
           )
           .map((item) => item.path),
       ),

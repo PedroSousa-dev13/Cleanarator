@@ -1,35 +1,59 @@
-# Cleanarator · 0.2.0-beta.2
+# Cleanarator · 0.2.0-beta.3
 
-O Cleanarator reúne num só utilitário para Windows a desinstalação de programas, a limpeza de ficheiros temporários e a análise visual de disco. A interface está em português de Portugal e inclui temas claro e escuro.
+O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco. A interface está em português de Portugal.
 
-## Instalar a beta no Windows x64
+**[Descarregar para Windows x64 (.exe, 3,19 MiB)](https://gitlab.com/-/project/90440262/uploads/a2bbcbb1022e1c8b301c92751f006133/Cleanarator_0.2.0-beta.3_x64-setup.exe)** · [Notas da beta.3](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.3) · [SHA-256](https://gitlab.com/-/project/90440262/uploads/0b41fc6252e4d7ae9c3bdfd603ebd492/Cleanarator_0.2.0-beta.3_x64-setup.exe.sha256)
 
-Na [página da versão](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.2), descarrega `Cleanarator_0.2.0-beta.2_x64-setup.exe`. Não precisas de instalar o Node.js nem o Rust. O WebView2 é necessário e a instalação pode precisar de acesso à Internet.
+## Instalar a beta
 
-O instalador **não tem assinatura digital**. Confere o SHA-256 com o valor publicado antes de o executares. Na pasta de transferências, usa o PowerShell:
+O instalador NSIS foi gerado por compilação cruzada e **não tem assinatura digital**. Falta validar a instalação, o arranque com WebView2 e a desinstalação num Windows real. Recomenda-se testar primeiro numa máquina virtual.
 
-```powershell
-Get-FileHash .\Cleanarator_0.2.0-beta.2_x64-setup.exe -Algorithm SHA256
-```
+1. Descarrega o `.exe`. Não precisas do Node.js nem do Rust. O WebView2 é necessário e a instalação pode precisar de acesso à Internet.
+2. Na pasta de transferências, abre o PowerShell e verifica o ficheiro:
 
-Testa primeiro numa máquina virtual. A análise do disco não altera ficheiros. A eliminação de ficheiros e pastas é permanente, mesmo que o histórico esteja ativo.
+   ```powershell
+   (Get-FileHash .\Cleanarator_0.2.0-beta.3_x64-setup.exe -Algorithm SHA256).Hash -eq 'c35c5d7ad6bc3d8008c715755a512e8898f0e21c17a3c1785623bc8e9ad59f87'
+   ```
 
-![Visão geral com espaço recuperável, ferramentas, armazenamento e atividade recente](docs/screenshots/overview.png)
+3. Se o resultado for `False`, não executes o instalador. Se for `True`, o ficheiro corresponde à versão publicada. Abre-o e segue o assistente.
 
-_As imagens mostram o modo de demonstração, com dados fictícios. A aplicação nativa ainda precisa de validação no Windows._
+![Painel da beta.3 com as quatro ferramentas e a atividade recente](docs/screenshots/overview.png)
 
-## O que mudou nesta beta
+_As capturas mostram a demonstração no navegador, com dados fictícios. A aplicação Windows trabalha com os teus ficheiros e programas reais._
 
-- **Desinstalador:** pesquisa por nome, editora ou versão, ordena por tamanho estimado e executa o desinstalador oficial. Enquanto o programa estiver instalado, os itens associados são apenas para consulta. Depois de confirmar a desinstalação, revê as pastas e chaves de registo encontradas.
-- **Limpeza do sistema:** escolhe os temporários e as caches do Chrome, Edge, Brave e Firefox. A Reciclagem começa desmarcada. Os temporários protegidos e as atualizações ficam a cargo do Windows.
-- **Análise de disco:** escolhe um disco ou pasta. No mapa, o tamanho dos blocos corresponde ao espaço ocupado. Abre uma pasta para explorar o conteúdo ou consulta os 100 maiores ficheiros. A análise é só de leitura e pode ser cancelada.
-- **Developer:** escolhe as pastas dos projetos para procurar `node_modules`, `target` e caches de ferramentas. Se o Docker estiver disponível, podes rever imagens órfãs. Os volumes são apenas para consulta.
-- **Histórico:** consulta os resultados e as falhas por operação. Exporta o relatório em CSV. Por predefinição, o histórico dura uma sessão. Em **Definições**, podes guardar localmente os últimos 20 relatórios, incluindo caminhos, ou desativar a opção para apagar os relatórios guardados.
-- **Recuperação do registo:** antes de remover uma chave residual, o Cleanarator exporta-a para `%LOCALAPPDATA%\Cleanarator\Registo`. Se a exportação falhar, a chave é mantida. Consulta o caminho no Histórico. Para repor só essa chave, verifica o conteúdo do `.reg` e usa **Ficheiro → Importar** no Editor de Registo. Isto não repõe programas nem ficheiros. As cópias são independentes do histórico.
+## Mapa dos menus
+
+Na beta.3, usa **Ctrl + K** para pesquisar os 18 destinos. Por exemplo, escreve `Cargo`, `resíduos` ou `CSV` e prime **Enter** para abrir o primeiro resultado. A pesquisa não inicia uma limpeza.
+
+| Menu | Vistas | O que podes fazer |
+| --- | --- | --- |
+| Visão geral | Painel | Atualizar a análise do sistema, consultar o espaço livre e abrir operações recentes. |
+| Desinstalador | Instalados · Por tamanho · Por data | Pesquisar por nome, editora ou versão e iniciar o desinstalador oficial. Enquanto o programa estiver instalado, os resíduos são apenas para consulta. |
+| Limpeza do sistema | Todas · Temporários · Navegadores · Reciclagem · Windows | Rever categorias e ficheiros. A Reciclagem começa desmarcada. O Windows gere os temporários protegidos e as atualizações. |
+| Análise de disco | Mapa de pastas · Maiores ficheiros | Explorar os blocos de uma unidade ou pasta e localizar os 100 maiores ficheiros. A análise é só de leitura e pode ser cancelada. |
+| Developer | Caches globais · Projetos · Docker | Comparar o espaço ocupado por ferramenta ou projeto e rever imagens órfãs. |
+| Histórico | Relatório · Detalhes | Consultar falhas, caminhos e espaço libertado por item ou exportar em CSV. |
+| Definições | Geral · Privacidade | Escolher o tema, a análise ao iniciar e a conservação do histórico. |
 
 | Desinstalador | Limpeza do sistema | Análise de disco |
 | --- | --- | --- |
 | [![Programas instalados](docs/screenshots/programs.png)](docs/screenshots/programs.png) | [![Categorias de limpeza](docs/screenshots/cleanup.png)](docs/screenshots/cleanup.png) | [![Mapa de utilização do disco](docs/screenshots/disk.png)](docs/screenshots/disk.png) |
+
+## Developer: onde está o espaço ocupado?
+
+- **Caches globais:** seleciona **Analisar caches globais** para comparar Rust/Cargo, npm, pnpm, Yarn, pip, Gradle e NuGet. A análise limita-se a localizações conhecidas. Para o Cargo, mede `registry\cache` e `registry\src` em `CARGO_HOME` (por defeito, `%USERPROFILE%\.cargo`), sem incluir os executáveis nem as credenciais.
+- **Projetos:** escolhe as pastas de trabalho e seleciona **Analisar projetos**. A pesquisa desce até oito níveis e agrupa por pasta de projeto os artefactos como `target`, `node_modules`, `.next\cache` e `__pycache__`. Uma pasta `target` sem sinais de compilação Cargo fica apenas para consulta.
+- **Docker:** analisa as imagens órfãs e os volumes não utilizados sem escolher uma pasta. Os volumes nunca são removidos pelo Cleanarator.
+
+![Comparação das caches globais com a discriminação dos dados do Cargo](docs/screenshots/developer.png)
+
+Os valores são estimativas, não uma garantia de espaço recuperável. No Developer, nada começa selecionado. Fecha as ferramentas em utilização, expande cada grupo e verifica os caminhos antes de escolher **Rever seleção**. Limpar estas pastas pode obrigar a descarregar dependências ou a recompilar projetos.
+
+## Segurança e recuperação
+
+**A eliminação de ficheiros e pastas é permanente.** A aplicação pede confirmação. O histórico não é uma cópia de segurança: por predefinição, dura uma sessão. Em **Definições → Privacidade**, podes guardar localmente os últimos 20 relatórios, incluindo caminhos, ou desativar a opção para os apagar.
+
+Antes de remover uma chave residual do Registo, o Cleanarator exporta-a para `%LOCALAPPDATA%\Cleanarator\Registo`. Se a exportação falhar, mantém a chave. Para a repor, consulta o caminho no Histórico, verifica o conteúdo do `.reg` e usa **Ficheiro → Importar** no Editor de Registo. A cópia é independente do histórico e não repõe programas nem ficheiros.
 
 ## Testar no Windows a partir do código-fonte
 
@@ -62,7 +86,6 @@ O frontend usa React, TypeScript, Vite e Zustand. A aplicação nativa usa Tauri
 npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
-
 
 ## Distribuição
 
