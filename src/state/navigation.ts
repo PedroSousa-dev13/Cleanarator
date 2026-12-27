@@ -1,48 +1,28 @@
-export type ViewId =
-  | "dashboard"
-  | "programas"
-  | "sistema"
-  | "developer"
-  | "relatorio";
-
-export type View = {
-  label: string;
-  lede: string;
-  empty: string;
-};
-
-export const VIEW_IDS: ViewId[] = [
-  "dashboard",
-  "programas",
-  "sistema",
-  "developer",
-  "relatorio",
-];
-
-export const VIEWS: Record<ViewId, View> = {
-  dashboard: {
-    label: "Dashboard",
-    lede: "Espaço recuperável no teu computador. Nada é apagado sem confirmação.",
-    empty: "Analisa as categorias para veres o espaço recuperável.",
-  },
+export const VIEWS = {
+  dashboard: { label: "Visão geral", lede: "" },
   programas: {
-    label: "Programas Instalados",
-    lede: "Desinstala com remoção de resíduos, como no Revo Uninstaller.",
-    empty: "Nenhum programa encontrado no registo do Windows.",
+    label: "Desinstalador",
+    lede: "Seleciona um programa para o desinstalar e procurar resíduos.",
   },
   sistema: {
-    label: "Limpeza do Sistema",
-    lede: "Temporários e caches, à la BleachBit — vês tudo antes de apagar.",
-    empty: "As categorias de temporários e caches aparecem aqui na etapa 5.",
+    label: "Limpeza do sistema",
+    lede: "Revê os ficheiros temporários e as caches antes de os apagar.",
+  },
+  disco: {
+    label: "Análise de disco",
+    lede: "Explora as pastas e os ficheiros que ocupam mais espaço.",
   },
   developer: {
-    label: "Limpeza Developer",
-    lede: "Caches de build em pastas que tu escolhes — nunca uma varredura do disco inteiro.",
-    empty: "Os caches de build detetados aparecem aqui na etapa 6.",
+    label: "Developer",
+    lede: "Analisa dependências, caches de compilação e imagens Docker.",
   },
   relatorio: {
-    label: "Relatório",
-    lede: "Espaço libertado pela última operação de limpeza.",
-    empty: "Ainda sem operações de limpeza. O relatório da última operação aparece aqui.",
+    label: "Histórico",
+    lede: "Consulta as operações desta sessão e exporta os resultados.",
+  },
+  settings: {
+    label: "Definições",
+    lede: "Personaliza o Cleanarator neste dispositivo.",
   },
 };
+export type ViewId = keyof typeof VIEWS;

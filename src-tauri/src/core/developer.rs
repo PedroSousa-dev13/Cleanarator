@@ -106,7 +106,7 @@ fn analyze_root(root: &str, blocklist: &Blocklist) -> DevRootReport {
         error: None,
     };
     let path = Path::new(root);
-    match fs::metadata(path) {
+    match crate::core::scan::plain_metadata(path) {
         Err(err) => {
             report.error = Some(map_io_error(&err));
             return report;
@@ -133,10 +133,10 @@ fn walk(dir: &Path, depth: usize, blocklist: &Blocklist, found: &mut Vec<DevArti
         return;
     };
     for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
+        let Ok(file_type) = entry.metadata() else {
             continue;
         };
-        if !file_type.is_dir() || file_type.is_symlink() {
+        if !file_type.is_dir() || crate::core::scan::is_link(&file_type) || entry.path().to_str().is_none() {
             continue;
         }
         let child = entry.path();

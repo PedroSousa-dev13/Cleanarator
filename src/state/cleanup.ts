@@ -10,6 +10,7 @@ import {
   analyzeSystemClean,
   deleteDockerImages,
   deleteItems,
+  deleteRegistryResiduals,
   onDeleteProgress,
   type CategoryReport,
   type CleanItem,
@@ -32,20 +33,23 @@ interface SystemCleanAnalysisState {
   analyze: () => Promise<void>;
 }
 
-export const useSystemCleanAnalysis = create<SystemCleanAnalysisState>()((set) => ({
-  status: "idle",
-  reports: [],
-  analyzedAt: null,
-  analyze: async () => {
-    set({ status: "analyzing" });
-    try {
-      const reports = await analyzeSystemClean();
-      set({ status: "done", reports, analyzedAt: Date.now() });
-    } catch {
-      set({ status: "error" });
-    }
-  },
-}));
+export const useSystemCleanAnalysis = create<SystemCleanAnalysisState>()(
+  (set) => ({
+    status: "idle",
+    reports: [],
+    analyzedAt: null,
+    analyze: async () => {
+      if (useSystemCleanAnalysis.getState().status === "analyzing") return;
+      set({ status: "analyzing" });
+      try {
+        const reports = await analyzeSystemClean();
+        set({ status: "done", reports, analyzedAt: Date.now() });
+      } catch {
+        set({ status: "error" });
+      }
+    },
+  }),
+);
 
 // ---------- 2) Seleção + plano de eliminação + diálogo ----------
 
@@ -62,6 +66,7 @@ export interface PlanItem extends CleanItem {
    * sistema de ficheiros, como os itens de limpeza do sistema.
    */
   removal?: DevRemoval;
+  registry?: boolean;
 }
 
 /**
@@ -114,17 +119,27 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
   results: null,
   lastDeletedCount: 0,
 
-  setCandidates: (items) =>
+  setCandidates: (input) => {
+    const items = [...new Map(input.map((item) => [item.path, item])).values()];
     set({
       candidates: items,
-      // Marca por omissão tudo o que é apagável; protegidos e não apagáveis
-      // (ex.: volumes Docker) ficam de fora.
-      checked: new Set(items.filter(isDeletablePlanItem).map((item) => item.path)),
-    }),
+      // A Reciclagem exige uma escolha explícita.
+      checked: new Set(
+        items
+          .filter(
+            (item) =>
+              isDeletablePlanItem(item) && item.categoryId !== "recycleBin",
+          )
+          .map((item) => item.path),
+      ),
+    });
+  },
 
   toggleItem: (path) =>
     set((state) => {
-      const item = state.candidates.find((candidate) => candidate.path === path);
+      const item = state.candidates.find(
+        (candidate) => candidate.path === path,
+      );
       if (!item || !isDeletablePlanItem(item)) return state;
       const checked = new Set(state.checked);
       if (checked.has(path)) {
@@ -139,7 +154,8 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     set((state) => {
       const checked = new Set(state.checked);
       for (const item of state.candidates) {
-        if (item.categoryId !== categoryId || !isDeletablePlanItem(item)) continue;
+        if (item.categoryId !== categoryId || !isDeletablePlanItem(item))
+          continue;
         if (value) {
           checked.add(item.path);
         } else {
@@ -153,17 +169,30 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     set((state) =>
       state.checked.size === 0 || state.phase === "deleting"
         ? state
-        : { dialogOpen: true, phase: "confirming", progress: null, results: null, contextTitle },
+        : {
+            dialogOpen: true,
+            phase: "confirming",
+            progress: null,
+            results: null,
+            contextTitle,
+          },
     ),
 
   closeDialog: () =>
     set((state) =>
-      state.phase === "deleting" ? state : { dialogOpen: false, results: null, progress: null },
+      state.phase === "deleting"
+        ? state
+        : {
+            dialogOpen: false,
+            phase: "confirming",
+            results: null,
+            progress: null,
+          },
     ),
 
   confirm: async () => {
     const { candidates, checked, phase, contextTitle } = get();
-    if (phase === "deleting") return;
+    if (!get().dialogOpen || phase !== "confirming") return;
     // Só o confirmado e apagável: protegidos e não apagáveis nunca saem daqui.
     const targets = candidates.filter(
       (item) => checked.has(item.path) && isDeletablePlanItem(item),
@@ -172,8 +201,13 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
 
     // Ficheiros/sistema passam pelo `delete_items` (blocklist revalidada);
     // imagens Docker órfãs pelo `delete_docker_images` (só ids confirmados).
-    const filesystem = targets.filter((item) => item.removal?.code !== "dockerImage");
-    const dockerImages = targets.filter((item) => item.removal?.code === "dockerImage");
+    const filesystem = targets.filter(
+      (item) => !item.registry && item.removal?.code !== "dockerImage",
+    );
+    const registry = targets.filter((item) => item.registry);
+    const dockerImages = targets.filter(
+      (item) => item.removal?.code === "dockerImage",
+    );
 
     set({
       phase: "deleting",
@@ -183,28 +217,51 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
 
     const unlisten = await onDeleteProgress((event) => {
       set({ progress: event });
-    });
+    }).catch(() => () => {});
     try {
-      const [filesystemResults, dockerResults] = await Promise.all([
-        filesystem.length > 0
-          ? deleteItems(filesystem.map((item) => item.path))
-          : Promise.resolve([] as DeleteItemResult[]),
-        dockerImages.length > 0
-          ? deleteDockerImages(dockerImages.map((item) => item.path))
-          : Promise.resolve([] as DeleteItemResult[]),
-      ]);
-      const results = [...filesystemResults, ...dockerResults];
+      async function execute(
+        items: PlanItem[],
+        run: (paths: string[]) => Promise<DeleteItemResult[]>,
+      ): Promise<DeleteItemResult[]> {
+        if (!items.length) return [];
+        try {
+          return await run(items.map((item) => item.path));
+        } catch {
+          return items.map(({ path }) => ({
+            path,
+            status: "failed",
+            freedBytes: 0,
+            detail: "Resultado desconhecido. Volta a analisar.",
+          }));
+        }
+      }
+      const results = (
+        await Promise.all([
+          execute(filesystem, deleteItems),
+          execute(registry, deleteRegistryResiduals),
+          execute(dockerImages, deleteDockerImages),
+        ])
+      ).flat();
       const deletedCount = results.filter((r) => r.status === "deleted").length;
       // Regista a operação para o relatório da vista Relatório (FR-15): a
       // categoria de cada item vem do plano que o construiu.
-      useLastOperation.getState().record(buildOperation(contextTitle, targets, results));
+      useLastOperation
+        .getState()
+        .record(buildOperation(contextTitle, targets, results));
       // Não removemos os candidatos já apagados: a vista re-analisa ao fechar
       // o diálogo e a store é repovoada a partir da análise fresca.
       set({ phase: "done", results, lastDeletedCount: deletedCount });
     } catch {
-      // A camada Tauri falhou por completo: nada foi apagado pela nossa mão;
-      // devolve a fase ao diálogo para o utilizador poder cancelar.
-      set({ phase: "confirming", progress: null });
+      const results = targets.map(({ path }) => ({
+        path,
+        status: "failed" as const,
+        freedBytes: 0,
+        detail: "Não foi possível confirmar o resultado. Volta a analisar.",
+      }));
+      useLastOperation
+        .getState()
+        .record(buildOperation(contextTitle, targets, results));
+      set({ phase: "done", results, lastDeletedCount: 0 });
     } finally {
       unlisten();
     }
@@ -218,12 +275,16 @@ function buildOperation(
   targets: PlanItem[],
   results: DeleteItemResult[],
 ): LastOperation {
-  const categoryByPath = new Map(targets.map((item) => [item.path, item.categoryLabel]));
+  const categoryByPath = new Map(
+    targets.map((item) => [item.path, item.categoryLabel]),
+  );
   return {
     finishedAt: Date.now(),
     source,
     items: results.map((result) => ({
-      category: categoryByPath.get(result.path) ?? DELETE_DIALOG_MESSAGES.reportOtherCategory,
+      category:
+        categoryByPath.get(result.path) ??
+        DELETE_DIALOG_MESSAGES.reportOtherCategory,
       path: result.path,
       freedBytes: result.freedBytes,
       status: result.status,

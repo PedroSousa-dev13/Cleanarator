@@ -1,5 +1,28 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+import * as demo from "./demo";
+export const isDemo = !isTauri();
+export interface Capacity {
+  root: string;
+  totalBytes: number;
+  freeBytes: number;
+}
+export interface DiskReport {
+  items: ScannedItem[];
+  largest: ScannedItem[];
+  totalBytes: number;
+  fileCount: number;
+  skipped: number;
+  omitted: number;
+}
+export const diskCapacity = async (): Promise<Capacity> =>
+  isDemo ? demo.capacity() : invoke("disk_capacity");
+export const analyzeDisk = async (path: string): Promise<DiskReport> =>
+  isDemo ? demo.disk(path) : invoke("analyze_disk", { path });
+export const cancelDiskScan = async () => {
+  if (!isDemo) await invoke("cancel_disk_scan");
+};
 
 export type ItemKind = "file" | "directory";
 
@@ -10,11 +33,7 @@ export interface ScannedItem {
 }
 
 export type ScanErrorCode =
-  | "invalidPath"
-  | "notFound"
-  | "notADirectory"
-  | "accessDenied"
-  | "io";
+  "invalidPath" | "notFound" | "notADirectory" | "accessDenied" | "io";
 
 export interface ScanError {
   code: ScanErrorCode;
@@ -22,6 +41,7 @@ export interface ScanError {
 
 export interface InstalledProgram {
   name: string;
+  sizeBytes: number | null;
   publisher: string | null;
   version: string | null;
   /** ISO `YYYY-MM-DD`, quando o registo a tiver. */
@@ -93,6 +113,7 @@ export interface Residual {
 }
 
 export function listInstalledPrograms(): Promise<InstalledProgram[]> {
+  if (isDemo) return demo.inventory();
   return invoke<InstalledProgram[]>("list_installed_programs");
 }
 
@@ -101,12 +122,14 @@ export function scanItems(path: string): Promise<ScannedItem[]> {
 }
 
 export function deleteItems(paths: string[]): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.remove(paths);
   return invoke<DeleteItemResult[]>("delete_items", { paths });
 }
 
 export function onDeleteProgress(
   handler: (event: DeleteProgressEvent) => void,
 ): Promise<UnlistenFn> {
+  if (isDemo) return Promise.resolve(() => {});
   return listen<DeleteProgressEvent>("delete:progress", (event) =>
     handler(event.payload),
   );
@@ -143,21 +166,29 @@ export interface CategoryReport {
 
 /** Mede as cinco categorias (só leitura). Nunca apaga nada. */
 export function analyzeSystemClean(): Promise<CategoryReport[]> {
+  if (isDemo) return demo.system();
   return invoke<CategoryReport[]>("analyze_system_clean");
 }
 
 /** Executa o desinstalador oficial e aguarda o fim (FR-02). */
-export function uninstallProgram(uninstallString: string): Promise<UninstallResult> {
+export function uninstallProgram(
+  uninstallString: string,
+): Promise<UninstallResult> {
+  if (isDemo) return demo.uninstall(uninstallString);
   return invoke<UninstallResult>("uninstall_program", { uninstallString });
 }
 
 /** Deteta resíduos típicos de um programa (FR-03). Só leitura. */
 export function detectResiduals(programName: string): Promise<Residual[]> {
+  if (isDemo) return demo.residuals(programName);
   return invoke<Residual[]>("detect_residuals", { programName });
 }
 
 /** Apaga apenas as chaves de registo da lista confirmada (FR-04). */
-export function deleteRegistryResiduals(keys: string[]): Promise<DeleteItemResult[]> {
+export function deleteRegistryResiduals(
+  keys: string[],
+): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.remove(keys);
   return invoke<DeleteItemResult[]>("delete_registry_residuals", { keys });
 }
 
@@ -198,10 +229,7 @@ export interface DevRootReport {
 }
 
 export type DockerUnavailableReason =
-  | "notInstalled"
-  | "daemonUnavailable"
-  | "commandFailed"
-  | "timeout";
+  "notInstalled" | "daemonUnavailable" | "commandFailed" | "timeout";
 
 export interface DockerReport {
   available: boolean;
@@ -219,12 +247,16 @@ export interface DeveloperScanReport {
 }
 
 /** Analisa as pastas raiz escolhidas e mede os artefactos (só leitura). */
-export function analyzeDeveloperCaches(roots: string[]): Promise<DeveloperScanReport> {
+export function analyzeDeveloperCaches(
+  roots: string[],
+): Promise<DeveloperScanReport> {
+  if (isDemo) return demo.developer(roots);
   return invoke<DeveloperScanReport>("analyze_developer_caches", { roots });
 }
 
 /** Apaga imagens Docker órfãs apenas pelos ids confirmados (nunca volumes). */
 export function deleteDockerImages(ids: string[]): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.remove(ids);
   return invoke<DeleteItemResult[]>("delete_docker_images", { ids });
 }
 
@@ -258,6 +290,9 @@ export interface ReportExport {
 /** Exporta o relatório da última operação para `path` em CSV. O caminho vem
  * do diálogo nativo de gravação — a escolha é do utilizador. Só escreve o
  * ficheiro de relatório; nunca apaga nem modifica mais nada. */
-export function exportReportCsv(report: ReportExport, path: string): Promise<void> {
+export function exportReportCsv(
+  report: ReportExport,
+  path: string,
+): Promise<void> {
   return invoke<void>("export_report_csv", { report, path });
 }

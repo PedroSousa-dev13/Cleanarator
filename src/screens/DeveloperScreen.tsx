@@ -1,8 +1,13 @@
+import { isDemo } from "../api";
 import { useEffect, useMemo } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Screen } from "../components/Screen";
 import { useDeveloperAnalysis } from "../state/developer";
-import { isDeletablePlanItem, useDeletionPlan, type PlanItem } from "../state/cleanup";
+import {
+  isDeletablePlanItem,
+  useDeletionPlan,
+  type PlanItem,
+} from "../state/cleanup";
 import {
   DEV_ARTIFACT_TYPE_LABELS,
   DEV_NOT_REMOVABLE_MESSAGES,
@@ -11,7 +16,12 @@ import {
   SCAN_ERROR_MESSAGES,
 } from "../i18n/messages";
 import { formatSize } from "../lib/format";
-import type { DevArtifact, DevRootReport, DeveloperScanReport, DockerReport } from "../api";
+import type {
+  DevArtifact,
+  DevRootReport,
+  DeveloperScanReport,
+  DockerReport,
+} from "../api";
 
 const CONTEXT_TITLE = "Limpeza Developer";
 
@@ -19,15 +29,23 @@ const CONTEXT_TITLE = "Limpeza Developer";
  * utilizador são varridas — nunca o disco inteiro. A vista nunca apaga: mede,
  * deixa selecionar e envia a lista confirmada pelo diálogo transversal (P-04). */
 export function DeveloperScreen() {
-  const { roots, status, report, addRoots, removeRoot, analyze } = useDeveloperAnalysis();
-  const { candidates, checked, dialogOpen, phase, setCandidates, openDialog } =
+  const { roots, status, report, addRoots, removeRoot, analyze } =
+    useDeveloperAnalysis();
+  const { candidates, checked, dialogOpen, setCandidates, openDialog } =
     useDeletionPlan();
 
-  // Depois de uma operação concluída e do diálogo fechado, re-analisa para a
-  // lista refletir o estado real do disco.
-  useEffect(() => {
-    if (phase === "done" && !dialogOpen) void analyze();
-  }, [phase, dialogOpen, analyze]);
+  useEffect(
+    () =>
+      useDeletionPlan.subscribe((current, previous) => {
+        if (
+          previous.dialogOpen &&
+          previous.phase === "done" &&
+          !current.dialogOpen
+        )
+          void analyze();
+      }),
+    [analyze],
+  );
 
   // Cada análise nova repõe o plano: seleção antiga não sobrevive.
   useEffect(() => {
@@ -37,7 +55,9 @@ export function DeveloperScreen() {
 
   async function chooseFolders() {
     useDeletionPlan.getState().closeDialog();
-    const chosen = await open({ directory: true, multiple: true });
+    const chosen = isDemo
+      ? ["C:\\Projetos"]
+      : await open({ directory: true, multiple: true });
     const paths = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
     if (paths.length > 0) addRoots(paths);
   }
@@ -129,7 +149,10 @@ export function DeveloperScreen() {
 
           <div className="clean-selection">
             <p role="status" aria-live="polite">
-              {DEVELOPER_MESSAGES.selectionSummary(checkedCount, formatSize(checkedBytes))}
+              {DEVELOPER_MESSAGES.selectionSummary(
+                checkedCount,
+                formatSize(checkedBytes),
+              )}
             </p>
             <button
               type="button"
@@ -172,15 +195,26 @@ function buildPlanItems(report: DeveloperScanReport): PlanItem[] {
 /** Cartão de uma pasta raiz: artefactos detetados só ali (FR-08), medidos
  * (FR-09), com seleção explícita por artefacto (FR-10). */
 function RootCard({ root }: { root: DevRootReport }) {
-  const totals = useMemo(() => aggregateByType(root.artifacts), [root.artifacts]);
-  const totalBytes = root.artifacts.reduce((total, a) => total + a.sizeBytes, 0);
+  const totals = useMemo(
+    () => aggregateByType(root.artifacts),
+    [root.artifacts],
+  );
+  const totalBytes = root.artifacts.reduce(
+    (total, a) => total + a.sizeBytes,
+    0,
+  );
 
   return (
     <section className="panel clean-card dev-card">
       <header>
         <h3 className="path dev-root-path">{root.path}</h3>
         {root.error === null && (
-          <p>{DEVELOPER_MESSAGES.summary(root.artifacts.length, formatSize(totalBytes))}</p>
+          <p>
+            {DEVELOPER_MESSAGES.summary(
+              root.artifacts.length,
+              formatSize(totalBytes),
+            )}
+          </p>
         )}
       </header>
 
@@ -226,12 +260,15 @@ function DockerCard({ docker }: { docker: DockerReport }) {
 
       {!docker.available && docker.reason !== null ? (
         <p role="status" className="dim">
-          {DEVELOPER_MESSAGES.dockerUnavailable} {DOCKER_UNAVAILABLE_MESSAGES[docker.reason]}
+          {DEVELOPER_MESSAGES.dockerUnavailable}{" "}
+          {DOCKER_UNAVAILABLE_MESSAGES[docker.reason]}
           {docker.detail ? ` (${docker.detail})` : ""}
         </p>
       ) : (
         <>
-          <h4 className="dev-subtitle">{DEVELOPER_MESSAGES.dockerImagesTitle}</h4>
+          <h4 className="dev-subtitle">
+            {DEVELOPER_MESSAGES.dockerImagesTitle}
+          </h4>
           {docker.danglingImages.length === 0 ? (
             <p className="dim">{DEVELOPER_MESSAGES.dockerNone}</p>
           ) : (
@@ -242,7 +279,9 @@ function DockerCard({ docker }: { docker: DockerReport }) {
             </ul>
           )}
 
-          <h4 className="dev-subtitle">{DEVELOPER_MESSAGES.dockerVolumesTitle}</h4>
+          <h4 className="dev-subtitle">
+            {DEVELOPER_MESSAGES.dockerVolumesTitle}
+          </h4>
           {docker.unusedVolumes.length === 0 ? (
             <p className="dim">{DEVELOPER_MESSAGES.dockerNone}</p>
           ) : (
@@ -271,7 +310,9 @@ function ArtifactRow({ artifact }: { artifact: DevArtifact }) {
   const label = DEV_ARTIFACT_TYPE_LABELS[artifact.artifactType];
 
   return (
-    <li className={`dev-artifact${deletable ? "" : " dev-artifact-nondeletable"}`}>
+    <li
+      className={`dev-artifact${deletable ? "" : " dev-artifact-nondeletable"}`}
+    >
       {deletable ? (
         <label>
           <input
@@ -302,7 +343,9 @@ function ArtifactRow({ artifact }: { artifact: DevArtifact }) {
 }
 
 /** Agregado por tipo (FR-09): [tipo, nº de artefactos, bytes]. */
-function aggregateByType(artifacts: DevArtifact[]): [DevArtifact["artifactType"], number, number][] {
+function aggregateByType(
+  artifacts: DevArtifact[],
+): [DevArtifact["artifactType"], number, number][] {
   const totals = new Map<DevArtifact["artifactType"], [number, number]>();
   for (const artifact of artifacts) {
     const entry = totals.get(artifact.artifactType) ?? [0, 0];
@@ -310,5 +353,9 @@ function aggregateByType(artifacts: DevArtifact[]): [DevArtifact["artifactType"]
     entry[1] += artifact.sizeBytes;
     totals.set(artifact.artifactType, entry);
   }
-  return [...totals.entries()].map(([type, [count, bytes]]) => [type, count, bytes]);
+  return [...totals.entries()].map(([type, [count, bytes]]) => [
+    type,
+    count,
+    bytes,
+  ]);
 }

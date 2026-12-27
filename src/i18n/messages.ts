@@ -84,7 +84,7 @@ export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
   programFiles86Folder: "Pasta em Program Files (x86)",
   localAppDataFolder: "Pasta em AppData\\Local",
   roamingAppDataFolder: "Pasta em AppData\\Roaming",
-  registryUninstallKey: "Chave de registo órfã",
+  registryUninstallKey: "Chave de desinstalação",
 };
 
 export const UNINSTALL_MESSAGES = {
@@ -113,18 +113,18 @@ export const UNINSTALL_MESSAGES = {
 // Etapa 5: Limpeza do Sistema + diálogo de confirmação transversal (FR-05/06/07)
 
 export const SYSTEM_CLEAN_CATEGORY_LABELS: Record<CleanCategoryId, string> = {
-  userTemp: "%TEMP% do utilizador",
-  systemTemp: "Temp do sistema",
-  windowsUpdateTemp: "Temp do Windows Update",
+  userTemp: "Temporários do utilizador",
+  systemTemp: "Temporários do Windows",
+  windowsUpdateTemp: "Windows Update",
   browserCache: "Cache do navegador",
-  recycleBin: "Lixeira",
+  recycleBin: "Reciclagem",
 };
 
 export const SYSTEM_CLEAN_CATEGORY_HINTS: Record<CleanCategoryId, string> = {
   userTemp: "Ficheiros temporários da sessão do utilizador.",
   systemTemp: "Ficheiros temporários do Windows (C:\\Windows\\Temp).",
   windowsUpdateTemp: "Downloads já aplicados do Windows Update.",
-  browserCache: "Cache e Code Cache do Chrome, Edge e Brave.",
+  browserCache: "Cache e Code Cache do Chrome, Edge, Brave e Firefox.",
   recycleBin: "Conteúdo da Reciclagem da unidade do sistema.",
 };
 
@@ -275,8 +275,8 @@ export const DASHBOARD_MESSAGES = {
 export const REPORT_MESSAGES = {
   emptyTitle: "Ainda sem operações de limpeza",
   emptyBody:
-    "Assim que apagarres o primeiro item — numa limpeza do sistema, developer ou resíduos — o relatório da operação aparece aqui.",
-  title: "Relatório da última operação",
+    "Depois de uma limpeza ou desinstalação, podes consultar os resultados aqui.",
+  title: "Relatório da operação",
   freed: (size: string) => `Espaço libertado: ${size}`,
   summary: (deleted: number, failed: number) =>
     `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${

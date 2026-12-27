@@ -9,6 +9,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::scan::scan_items,
+            commands::scan::disk_capacity,
+            commands::scan::analyze_disk,
+            commands::scan::cancel_disk_scan,
             commands::system_clean::analyze_system_clean,
             commands::developer::analyze_developer_caches,
             commands::developer::delete_docker_images,

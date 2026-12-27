@@ -1,3 +1,5 @@
+import { isDemo } from "../api";
+import { useWorkspace } from "../state/workspace";
 import { useEffect, useMemo, useRef } from "react";
 import {
   isDeletablePlanItem,
@@ -69,7 +71,10 @@ export function DeleteDialog() {
       if (event.shiftKey && (active === first || !dialog.contains(active))) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+      } else if (
+        !event.shiftKey &&
+        (active === last || !dialog.contains(active))
+      ) {
         event.preventDefault();
         first.focus();
       }
@@ -81,7 +86,10 @@ export function DeleteDialog() {
   const candidates = useDeletionPlan((state) => state.candidates);
   const checked = useDeletionPlan((state) => state.checked);
   const checkedItems = useMemo(
-    () => candidates.filter((item) => checked.has(item.path) && isDeletablePlanItem(item)),
+    () =>
+      candidates.filter(
+        (item) => checked.has(item.path) && isDeletablePlanItem(item),
+      ),
     [candidates, checked],
   );
   const checkedBytes = useMemo(
@@ -98,10 +106,15 @@ export function DeleteDialog() {
     [candidates],
   );
 
+  useEffect(() => {
+    if (dialogOpen && phase === "done") void useWorkspace.getState().capacity();
+  }, [dialogOpen, phase]);
   if (!dialogOpen) return null;
 
-  const deletedCount = results?.filter((r) => r.status === "deleted").length ?? 0;
-  const freedBytes = results?.reduce((total, r) => total + r.freedBytes, 0) ?? 0;
+  const deletedCount =
+    results?.filter((r) => r.status === "deleted").length ?? 0;
+  const freedBytes =
+    results?.reduce((total, r) => total + r.freedBytes, 0) ?? 0;
   const failed = (results?.length ?? 0) - deletedCount;
 
   return (
@@ -121,9 +134,17 @@ export function DeleteDialog() {
           <>
             <h3>{contextTitle || DELETE_DIALOG_MESSAGES.defaultTitle}</h3>
             <p className="dialog-summary" role="status" aria-live="polite">
-              {DELETE_DIALOG_MESSAGES.summary(checkedItems.length, formatSize(checkedBytes))}
+              {DELETE_DIALOG_MESSAGES.summary(
+                checkedItems.length,
+                formatSize(checkedBytes),
+              )}
             </p>
 
+            <p className="fail">
+              {isDemo
+                ? "Demonstração: nenhum ficheiro real será apagado."
+                : "A eliminação é permanente e inclui todo o conteúdo das pastas selecionadas."}
+            </p>
             {groups.map(([label, items]) => (
               <CategoryGroup key={label} label={label} items={items} />
             ))}
@@ -135,10 +156,7 @@ export function DeleteDialog() {
                   {nonDeletable.map((item) => (
                     <li key={item.path}>
                       <span className="path">{item.path}</span>
-                      <span className="dim">
-                        {" "}
-                        — {nonDeletableReason(item)}
-                      </span>
+                      <span className="dim"> — {nonDeletableReason(item)}</span>
                     </li>
                   ))}
                 </ul>
@@ -169,7 +187,10 @@ export function DeleteDialog() {
         {phase === "deleting" && progress && (
           <p role="status" aria-live="assertive" className="dialog-progress">
             {DELETE_DIALOG_MESSAGES.deleting} —{" "}
-            {DELETE_DIALOG_MESSAGES.progressLabel(progress.done, progress.total)}
+            {DELETE_DIALOG_MESSAGES.progressLabel(
+              progress.done,
+              progress.total,
+            )}
           </p>
         )}
 
@@ -191,7 +212,9 @@ export function DeleteDialog() {
                         <span className="path">{result.path}</span>
                         <span className="fail">
                           {" "}
-                          — {result.detail ?? DELETE_STATUS_MESSAGES[result.status]}
+                          —{" "}
+                          {result.detail ??
+                            DELETE_STATUS_MESSAGES[result.status]}
                         </span>
                       </li>
                     ))}
@@ -233,7 +256,9 @@ function groupByCategory(items: PlanItem[]): [string, PlanItem[]][] {
 }
 
 function CategoryGroup({ label, items }: { label: string; items: PlanItem[] }) {
-  const setCategoryChecked = useDeletionPlan((state) => state.setCategoryChecked);
+  const setCategoryChecked = useDeletionPlan(
+    (state) => state.setCategoryChecked,
+  );
   const allChecked = useDeletionPlan((state) =>
     items.every((item) => state.checked.has(item.path)),
   );
@@ -245,7 +270,9 @@ function CategoryGroup({ label, items }: { label: string; items: PlanItem[] }) {
           <input
             type="checkbox"
             checked={allChecked}
-            onChange={() => setCategoryChecked(items[0].categoryId, !allChecked)}
+            onChange={() =>
+              setCategoryChecked(items[0].categoryId, !allChecked)
+            }
           />{" "}
           {label}
         </label>

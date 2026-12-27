@@ -41,8 +41,12 @@ pub async fn analyze_developer_caches(roots: Vec<String>) -> Result<DeveloperSca
 /// interface (FR-10), via `docker rmi`. Volumes nunca são apagados aqui.
 /// Cada id devolve sempre um resultado com motivo.
 #[tauri::command]
-pub fn delete_docker_images(ids: Vec<String>) -> Vec<DeleteItemResult> {
-    docker::delete_docker_images(&mut docker::run_docker_cli, &ids)
+pub async fn delete_docker_images(ids: Vec<String>) -> Result<Vec<DeleteItemResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        docker::delete_docker_images(&mut docker::run_docker_cli, &ids)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 // concluída — no diálogo transversal (limpeza do sistema/developer) e na
 // remoção de resíduos da vista Programas — e sobrevive ao fecho do diálogo.
 
+import { isDemo } from "../api";
 import { create } from "zustand";
 import type { DeleteStatus } from "../api";
 
@@ -25,11 +26,35 @@ export interface LastOperation {
 }
 
 interface LastOperationState {
+  history: LastOperation[];
   operation: LastOperation | null;
+  select: (operation: LastOperation) => void;
   record: (operation: LastOperation) => void;
 }
 
+const history: LastOperation[] = isDemo
+  ? [
+      ["Limpeza do sistema", 1830, "Cache do navegador", 36],
+      ["Desinstalação de Skype", 0, "Skype", 180],
+      ["Limpeza Developer", 3250, "node_modules", 1590],
+    ].map(([source, mb, path, minutes]) => ({
+      source: String(source),
+      finishedAt: Date.now() - Number(minutes) * 60000,
+      items: [
+        {
+          category: String(source),
+          path: String(path),
+          freedBytes: Number(mb) * 1024 ** 2,
+          status: "deleted",
+          detail: null,
+        },
+      ],
+    }))
+  : [];
 export const useLastOperation = create<LastOperationState>()((set) => ({
-  operation: null,
-  record: (operation) => set({ operation }),
+  history,
+  operation: history[0] ?? null,
+  select: (operation) => set({ operation }),
+  record: (operation) =>
+    set((s) => ({ operation, history: [operation, ...s.history] })),
 }));

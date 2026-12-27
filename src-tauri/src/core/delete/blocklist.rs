@@ -33,6 +33,9 @@ const PROTECTED_ENTRIES: &[&str] = &[
 impl Blocklist {
     pub fn windows_default() -> Self {
         let mut list = Blocklist::from_entries(PROTECTED_ENTRIES);
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            list.rules.push(Rule::Tree(normalize(&root.to_string_lossy())));
+        }
         list.rules.push(Rule::TreeMaxDepth {
             // Raiz da lixeira e pastas por SID bloqueadas; itens dentro
             // delas (o que a limpeza do sistema apaga) ficam apagáveis.

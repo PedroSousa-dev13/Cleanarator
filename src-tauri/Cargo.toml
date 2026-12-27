@@ -1,6 +1,6 @@
 [package]
 name = "cleanarator"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 description = "Limpeza profunda no Windows: desinstalação com resíduos, temporários e caches de build"
 authors = ["pedrosousa-dev13"]
 edition = "2024"
@@ -26,6 +26,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 # Já vinha no Cargo.lock como dependência do Tauri: zero downloads novos.
 winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # Para exercitar os comandos pelo IPC sem abrir a janela (mock runtime).

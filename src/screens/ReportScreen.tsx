@@ -5,7 +5,7 @@ import { useLastOperation } from "../state/lastOperation";
 import { DELETE_STATUS_MESSAGES, REPORT_MESSAGES } from "../i18n/messages";
 import { formatDateTime, formatSize } from "../lib/format";
 import { summarizeOperation, toExportPayload } from "../lib/report";
-import { exportReportCsv, type ExportErrorCode } from "../api";
+import { isDemo, exportReportCsv, type ExportErrorCode } from "../api";
 
 /** Estado do botão de exportação: nada / a gravar / gravado / falhou. */
 type ExportState =
@@ -18,7 +18,8 @@ type ExportState =
  * libertado, detalhe por categoria e falhas com motivo (nunca silenciadas).
  * Só leitura: nenhuma ação daqui apaga nada. */
 export function ReportScreen() {
-  const operation = useLastOperation((state) => state.operation);
+  const { operation, history, select } = useLastOperation();
+  const uninstall = operation?.source.startsWith("Desinstalação");
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
 
   const summary = useMemo(() => summarizeOperation(operation), [operation]);
@@ -38,6 +39,37 @@ export function ReportScreen() {
     if (!operation) return;
     setExportState({ kind: "saving" });
     try {
+      if (isDemo) {
+        const data = toExportPayload(operation);
+        const quote = (v: string | number | null) =>
+          '"' + String(v ?? "").replace(/"/g, '""') + '"';
+        const rows = [
+          ["Categoria", "Caminho", "Estado", "Bytes", "Motivo"],
+          ...data.items.map((item) => [
+            item.category,
+            item.path,
+            item.status,
+            item.freedBytes,
+            item.reason,
+          ]),
+        ];
+        const url = URL.createObjectURL(
+          new Blob(
+            [
+              "\ufeff" +
+                rows.map((row) => row.map(quote).join(";")).join("\r\n"),
+            ],
+            { type: "text/csv;charset=utf-8" },
+          ),
+        );
+        const a = document.createElement("a");
+        a.download = "relatorio-cleanarator.csv";
+        a.href = url;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setExportState({ kind: "done", path: a.download });
+        return;
+      }
       const path = await save({
         title: REPORT_MESSAGES.exportDialogTitle,
         defaultPath: "relatorio-cleanarator.csv",
@@ -57,13 +89,37 @@ export function ReportScreen() {
 
   return (
     <Screen id="relatorio">
+      <select
+        aria-label="Operação"
+        value={history.indexOf(operation)}
+        onChange={(event) => {
+          select(history[Number(event.target.value)]);
+          setExportState({ kind: "idle" });
+        }}
+      >
+        {history.map((op, index) => (
+          <option key={op.finishedAt} value={index}>
+            {formatDateTime(op.finishedAt)} · {op.source}
+          </option>
+        ))}
+      </select>
       <section className="panel report-total" aria-live="polite">
         <h3>{REPORT_MESSAGES.title}</h3>
         <p className="dim report-source">
           {operation.source} · {formatDateTime(operation.finishedAt)}
         </p>
-        <p className="report-freed">{REPORT_MESSAGES.freed(formatSize(summary.freedBytes))}</p>
-        <p>{REPORT_MESSAGES.summary(summary.deletedCount, summary.failedCount)}</p>
+        <p className="report-freed">
+          {uninstall
+            ? summary.failedCount
+              ? "Desinstalação não confirmada"
+              : "Desinstalação concluída"
+            : REPORT_MESSAGES.freed(formatSize(summary.freedBytes))}
+        </p>
+        {!uninstall && (
+          <p>
+            {REPORT_MESSAGES.summary(summary.deletedCount, summary.failedCount)}
+          </p>
+        )}
 
         <div className="report-actions">
           <button
@@ -94,36 +150,44 @@ export function ReportScreen() {
         </div>
       </section>
 
-      <section className="panel report-categories">
-        <h3>{REPORT_MESSAGES.byCategory}</h3>
-        <div className="table-wrap">
-          <table className="report">
-            <thead>
-              <tr>
-                <th scope="col">{REPORT_MESSAGES.categoryColumns.category}</th>
-                <th scope="col">{REPORT_MESSAGES.categoryColumns.deleted}</th>
-                <th scope="col">{REPORT_MESSAGES.categoryColumns.failed}</th>
-                <th scope="col">{REPORT_MESSAGES.categoryColumns.freed}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.byCategory.map((group) => (
-                <tr key={group.category}>
-                  <td>{group.category}</td>
-                  <td>{group.deleted}</td>
-                  <td className={group.failed > 0 ? "fail" : undefined}>{group.failed}</td>
-                  <td>{formatSize(group.freedBytes)}</td>
+      {!uninstall && (
+        <section className="panel report-categories">
+          <h3>{REPORT_MESSAGES.byCategory}</h3>
+          <div className="table-wrap">
+            <table className="report">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    {REPORT_MESSAGES.categoryColumns.category}
+                  </th>
+                  <th scope="col">{REPORT_MESSAGES.categoryColumns.deleted}</th>
+                  <th scope="col">{REPORT_MESSAGES.categoryColumns.failed}</th>
+                  <th scope="col">{REPORT_MESSAGES.categoryColumns.freed}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+              </thead>
+              <tbody>
+                {summary.byCategory.map((group) => (
+                  <tr key={group.category}>
+                    <td>{group.category}</td>
+                    <td>{group.deleted}</td>
+                    <td className={group.failed > 0 ? "fail" : undefined}>
+                      {group.failed}
+                    </td>
+                    <td>{formatSize(group.freedBytes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section className="panel report-failures" aria-live="polite">
         <h3>{REPORT_MESSAGES.failuresTitle}</h3>
         {summary.failures.length === 0 ? (
-          <p className="dim">{REPORT_MESSAGES.failuresNone}</p>
+          <p className="dim">
+            {uninstall ? "Sem falhas." : REPORT_MESSAGES.failuresNone}
+          </p>
         ) : (
           <ul>
             {summary.failures.map((item) => (

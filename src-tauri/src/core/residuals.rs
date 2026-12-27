@@ -81,6 +81,7 @@ pub fn detect_residuals(program_name: &str, roots: &ResidualRoots) -> Vec<Residu
 }
 
 fn match_matching_children(root: &Path, program_name: &str, residual_type: ResidualType) -> Vec<Residual> {
+    if crate::core::scan::plain_metadata(root).is_err() { return Vec::new(); }
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -88,7 +89,7 @@ fn match_matching_children(root: &Path, program_name: &str, residual_type: Resid
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_dir() {
+        if !meta.is_dir() || crate::core::scan::is_link(&meta) || entry.path().to_str().is_none() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -182,7 +183,9 @@ fn delete_one_registry_key(key_path: &str) -> DeleteItemResult {
         return outcome(key_path, DeleteStatus::Protected);
     };
     let tail = &rest[prefix_len..];
-    let tail = tail.strip_prefix('\\').unwrap_or(tail);
+    let Some(tail) = tail.strip_prefix('\\') else {
+        return outcome(key_path, DeleteStatus::Protected);
+    };
     if tail.is_empty() || tail.contains('\\') {
         return outcome(key_path, DeleteStatus::Protected);
     }
