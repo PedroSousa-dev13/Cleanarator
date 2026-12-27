@@ -145,6 +145,9 @@ export function DeleteDialog() {
                 ? "Demonstração: nenhum ficheiro real será apagado."
                 : "A eliminação é permanente e inclui todo o conteúdo das pastas selecionadas."}
             </p>
+            {!isDemo && checkedItems.some(item => item.registry) && (
+              <p>Antes de remover cada chave, guardamos uma cópia em %LOCALAPPDATA%\Cleanarator\Registo. Sem cópia, a chave não será removida.</p>
+            )}
             {groups.map(([label, items]) => (
               <CategoryGroup key={label} label={label} items={items} />
             ))}

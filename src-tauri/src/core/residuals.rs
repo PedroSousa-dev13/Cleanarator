@@ -9,9 +9,13 @@ use crate::core::delete::{DeleteItemResult, DeleteStatus};
 use crate::core::scan::entry_size;
 use serde::Serialize;
 use std::fs;
+use std::io;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use winreg::enums::{HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
+use std::process::Command;
+use std::time::SystemTime;
 use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::core::inventory;
 
@@ -76,12 +80,22 @@ pub fn detect_residuals(program_name: &str, roots: &ResidualRoots) -> Vec<Residu
 
     found.extend(find_orphan_registry_keys(program_name));
 
-    found.sort_by(|a, b| a.residual_type.cmp(&b.residual_type).then(a.path.cmp(&b.path)));
+    found.sort_by(|a, b| {
+        a.residual_type
+            .cmp(&b.residual_type)
+            .then(a.path.cmp(&b.path))
+    });
     found
 }
 
-fn match_matching_children(root: &Path, program_name: &str, residual_type: ResidualType) -> Vec<Residual> {
-    if crate::core::scan::plain_metadata(root).is_err() { return Vec::new(); }
+fn match_matching_children(
+    root: &Path,
+    program_name: &str,
+    residual_type: ResidualType,
+) -> Vec<Residual> {
+    if crate::core::scan::plain_metadata(root).is_err() {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -127,7 +141,9 @@ pub fn find_orphan_registry_keys(program_name: &str) -> Vec<Residual> {
                 .open_subkey(&name)
                 .ok()
                 .and_then(|k| k.get_value::<String, _>("DisplayName").ok());
-            let matches = display_name.as_deref().is_some_and(|d| normalize_key(d) == target)
+            let matches = display_name
+                .as_deref()
+                .is_some_and(|d| normalize_key(d) == target)
                 || normalize_key(&name) == target;
             if matches {
                 found.push(Residual {
@@ -158,10 +174,50 @@ pub fn normalize_key(value: &str) -> String {
 /// outra coisa (raiz, caminho profundo, hive desconhecido) é `Protected`.
 /// Nunca apaga nada fora da lista; cada item devolve sempre um estado.
 pub fn delete_registry_residuals(keys: &[String]) -> Vec<DeleteItemResult> {
-    keys.iter().map(|key| delete_one_registry_key(key)).collect()
+    keys.iter()
+        .map(|key| delete_one_registry_key(key))
+        .collect()
 }
 
 fn delete_one_registry_key(key_path: &str) -> DeleteItemResult {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return outcome(key_path, DeleteStatus::Failed);
+    };
+    delete_with_backup(key_path, &PathBuf::from(local).join(r"Cleanarator\Registo"))
+}
+
+fn reg_exe() -> io::Result<PathBuf> {
+    let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    Ok(PathBuf::from(root).join(r"System32\reg.exe"))
+}
+
+fn export_key(key: &str, folder: &Path) -> io::Result<PathBuf> {
+    if !folder.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    fs::create_dir_all(folder)?;
+    crate::core::scan::plain_metadata(folder)?;
+    let id = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let file = folder.join(format!("{id}-{}.reg", std::process::id()));
+    if file.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let output = Command::new(reg_exe()?)
+        .arg("export")
+        .arg(key)
+        .arg(&file)
+        .creation_flags(0x08000000)
+        .output()?;
+    if !output.status.success() || crate::core::scan::plain_metadata(&file)?.len() < 64 {
+        return Err(io::Error::other("reg export"));
+    }
+    Ok(file)
+}
+
+fn delete_with_backup(key_path: &str, folder: &Path) -> DeleteItemResult {
     let (hive_label, rest) = match key_path.split_once('\\') {
         Some(split) => split,
         None => return outcome(key_path, DeleteStatus::Protected),
@@ -186,17 +242,45 @@ fn delete_one_registry_key(key_path: &str) -> DeleteItemResult {
     let Some(tail) = tail.strip_prefix('\\') else {
         return outcome(key_path, DeleteStatus::Protected);
     };
-    if tail.is_empty() || tail.contains('\\') {
+    if tail.trim().is_empty() || tail.contains(['\\', '\0']) {
         return outcome(key_path, DeleteStatus::Protected);
     }
 
     let root_path = &rest[..prefix_len];
-    match RegKey::predef(hive).open_subkey_with_flags(root_path, winreg::enums::KEY_WRITE) {
-        Err(err) => outcome(key_path, classify_io_error(&err)),
-        Ok(parent) => match parent.delete_subkey_all(tail) {
-            Ok(()) => outcome(key_path, DeleteStatus::Deleted),
-            Err(err) => outcome(key_path, classify_io_error(&err)),
+    let parent = match RegKey::predef(hive).open_subkey_with_flags(
+        root_path,
+        winreg::enums::KEY_READ | winreg::enums::KEY_WRITE,
+    ) {
+        Ok(parent) => parent,
+        Err(err) => return outcome(key_path, classify_io_error(&err)),
+    };
+    let candidate = match parent.open_subkey(tail) {
+        Ok(key) => key,
+        Err(err) => return outcome(key_path, classify_io_error(&err)),
+    };
+    let protected = || {
+        candidate.enum_keys().next().is_some() ||
+        ["UninstallString", "QuietUninstallString", "SystemComponent", "WindowsInstaller"].iter()
+            .any(|name| !matches!(candidate.get_raw_value(name), Err(e) if e.kind() == io::ErrorKind::NotFound))
+    };
+    if protected() {
+        return outcome(key_path, DeleteStatus::Protected);
+    }
+    let Ok(backup) = export_key(key_path, folder) else {
+        let mut result = outcome(key_path, DeleteStatus::Failed);
+        result.detail =
+            Some("Não foi possível guardar a cópia do registo. A chave foi mantida.".into());
+        return result;
+    };
+    if protected() {
+        return outcome(key_path, DeleteStatus::Protected);
+    }
+    match parent.delete_subkey(tail) {
+        Ok(()) => DeleteItemResult {
+            detail: Some(format!("Cópia: {}", backup.display())),
+            ..outcome(key_path, DeleteStatus::Deleted)
         },
+        Err(err) => outcome(key_path, classify_io_error(&err)),
     }
 }
 
@@ -210,8 +294,6 @@ fn classify_io_error(err: &std::io::Error) -> DeleteStatus {
         },
     }
 }
-
-
 
 fn outcome(path: &str, status: DeleteStatus) -> DeleteItemResult {
     DeleteItemResult {
@@ -230,8 +312,8 @@ mod tests {
     fn tmp(name: &str) -> PathBuf {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir()
-            .join(format!("cleanarator-res-{name}-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cleanarator-res-{name}-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -297,7 +379,11 @@ mod tests {
         fs::create_dir_all(roots.program_files.join("Other")).unwrap();
         let found = detect_residuals("MissingApp", &roots);
         // Sem chaves de registo com esse nome (nome sintético único).
-        assert!(!found.iter().any(|r| r.residual_type != ResidualType::RegistryUninstallKey));
+        assert!(
+            !found
+                .iter()
+                .any(|r| r.residual_type != ResidualType::RegistryUninstallKey)
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -321,9 +407,7 @@ mod tests {
 
         const KEY_NAME: &str = "CleanaratorSyntheticResidualTest";
         let unique = format!("{KEY_NAME}{}", std::process::id());
-        let path = format!(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{unique}"
-        );
+        let path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{unique}");
 
         let hive = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hive
@@ -331,7 +415,21 @@ mod tests {
             .unwrap();
         key.set_value("DisplayName", &"Cleanarator Synthetic Residual Test")
             .unwrap();
+        key.set_value("UninstallString", &"example.exe").unwrap();
+        let target = format!("HKCU\\{path}");
+        assert_eq!(
+            delete_one_registry_key(&target).status,
+            DeleteStatus::Protected
+        );
+        key.delete_value("UninstallString").unwrap();
         drop(key);
+        let blocked = tmp("backup").join("not-a-directory");
+        fs::write(&blocked, b"file").unwrap();
+        assert_eq!(
+            delete_with_backup(&target, &blocked).status,
+            DeleteStatus::Failed
+        );
+        assert!(hive.open_subkey(&path).is_ok());
 
         let found = find_orphan_registry_keys(&unique);
         assert!(
@@ -342,5 +440,29 @@ mod tests {
         let results = delete_registry_residuals(&[format!("HKCU\\{path}")]);
         assert_eq!(results[0].status, DeleteStatus::Deleted);
         assert!(hive.open_subkey(&path).is_err(), "a chave ainda existe");
+        let backup = results[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .strip_prefix("Cópia: ")
+            .unwrap();
+        assert!(
+            Command::new(reg_exe().unwrap())
+                .arg("import")
+                .arg(backup)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let restored = hive.open_subkey(&path).unwrap();
+        assert_eq!(
+            restored.get_value::<String, _>("DisplayName").unwrap(),
+            "Cleanarator Synthetic Residual Test"
+        );
+        drop(restored);
+        hive.delete_subkey(&path).unwrap();
+        fs::remove_file(backup).unwrap();
+        fs::remove_dir_all(blocked.parent().unwrap()).unwrap();
     }
 }

@@ -18,7 +18,7 @@ type ExportState =
  * libertado, detalhe por categoria e falhas com motivo (nunca silenciadas).
  * Só leitura: nenhuma ação daqui apaga nada. */
 export function ReportScreen() {
-  const { operation, history, select } = useLastOperation();
+  const { operation, history, select, storageError } = useLastOperation();
   const uninstall = operation?.source.startsWith("Desinstalação");
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
 
@@ -89,6 +89,7 @@ export function ReportScreen() {
 
   return (
     <Screen id="relatorio">
+      {storageError && <p className="fail" role="alert">{storageError}</p>}
       <select
         aria-label="Operação"
         value={history.indexOf(operation)}
@@ -121,6 +122,9 @@ export function ReportScreen() {
           </p>
         )}
 
+        {operation.items.filter(item => item.detail?.startsWith("Cópia: ")).map(item => (
+          <p className="path" key={item.path}>{item.path} — {item.detail}</p>
+        ))}
         <div className="report-actions">
           <button
             type="button"

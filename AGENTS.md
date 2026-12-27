@@ -35,7 +35,7 @@ npx tsc --noEmit
 
 # Rust backend: check + tests (run from repo root or src-tauri/)
 cargo check --manifest-path src-tauri/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml   # 55 unit tests, all passing
+cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
 ```
 
 ## Architecture & Code Conventions
@@ -95,6 +95,10 @@ cargo test --manifest-path src-tauri/Cargo.toml   # 55 unit tests, all passing
 New worktree: run `bash scripts/worktree-setup.sh` (copies env files from the
 main worktree when present — this repo currently uses none — then installs deps
 with frozen lockfiles: `npm ci` + `cargo fetch`). It is idempotent.
+
+## Windows packaging
+
+- `scripts/windows-release.ps1` runs the locked Rust tests and builds NSIS and WiX packages on Windows. Keep the numeric WiX version in sync with the beta suffix. Wine can exercise synthetic registry fixtures but is not a substitute for native WebView2/installer validation.
 
 ## Project-Specific Notes
 

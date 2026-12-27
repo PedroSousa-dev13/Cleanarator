@@ -12,6 +12,7 @@ import { Screen } from "./components/Screen";
 import { useCurrentView } from "./state/useCurrentView";
 import { VIEWS } from "./state/navigation";
 import { refresh, useWorkspace } from "./state/workspace";
+import { useLastOperation } from "./state/lastOperation";
 import { isDemo } from "./api";
 import "@fontsource-variable/dm-sans";
 import "./App.css";
@@ -26,6 +27,7 @@ const screens = {
   settings: SettingsScreen,
 };
 function SettingsScreen() {
+  const { remember, changeRetention, storageError } = useLastOperation();
   const { light, automatic, toggle } = useWorkspace();
   return (
     <Screen id="settings">
@@ -46,10 +48,22 @@ function SettingsScreen() {
             onChange={() => toggle("automatic")}
           />
         </label>
+        {!isDemo && (
+          <label>
+            Guardar o histórico neste dispositivo
+            <input type="checkbox" checked={remember} onChange={() => {
+              if (!remember || window.confirm("Apagar o histórico guardado? Os resultados atuais continuam disponíveis até fechares a aplicação.")) {
+                changeRetention(!remember);
+              }
+            }} />
+          </label>
+        )}
         <p className="dim">
-          As preferências ficam guardadas neste dispositivo. O histórico e os
-          caminhos analisados são mantidos apenas durante a sessão.
+          {isDemo ? "O histórico da demonstração é fictício e não fica guardado."
+            : "Por predefinição, o histórico só dura uma sessão. Se ativares esta opção, os últimos 20 relatórios, incluindo caminhos, podem ficar guardados localmente. Desativa-a para apagar os relatórios guardados."}
         </p>
+        {storageError && <p role="alert" className="fail">{storageError}</p>}
+        {!isDemo && <p className="dim">As cópias das chaves de registo são independentes do histórico. Encontram-se em %LOCALAPPDATA%\Cleanarator\Registo.</p>}
       </div>
     </Screen>
   );

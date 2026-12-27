@@ -18,7 +18,7 @@ export const VIEWS = {
   },
   relatorio: {
     label: "Histórico",
-    lede: "Consulta as operações desta sessão e exporta os resultados.",
+    lede: "Consulta as operações recentes e exporta os resultados.",
   },
   settings: {
     label: "Definições",
