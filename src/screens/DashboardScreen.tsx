@@ -17,6 +17,7 @@ import { refresh, useWorkspace } from "../state/workspace";
 import { formatSize, formatCount, formatDateTime } from "../lib/format";
 import { summarizeOperation } from "../lib/report";
 import { VIEWS } from "../state/navigation";
+import { DASHBOARD_MESSAGES } from "../i18n/messages";
 
 export function DashboardScreen() {
   const { reports, status, analyzedAt } = useSystemCleanAnalysis();
@@ -40,7 +41,7 @@ export function DashboardScreen() {
         <div className="hero-content">
           <div className="eyebrow">
             <Sparkles />
-            Espaço recuperável
+            {DASHBOARD_MESSAGES.eyebrow}
           </div>
           <div className="amount" aria-live="polite">
             {done ? (
@@ -48,17 +49,21 @@ export function DashboardScreen() {
                 {value} <span>{unit}</span>
               </>
             ) : scanning ? (
-              "A analisar…"
+              DASHBOARD_MESSAGES.analyzingShort
             ) : (
               "—"
             )}
           </div>
           <p>
             {done
-              ? `${formatCount(files)} ficheiros em ${categories.length} categorias${reports.some((x) => x.error) ? " · análise parcial" : ""}`
+              ? DASHBOARD_MESSAGES.filesInCategories(
+                  formatCount(files),
+                  categories.length,
+                  reports.some((x) => x.error),
+                )
               : status === "error"
-                ? "A análise falhou. Tenta novamente."
-                : "Análise de temporários e caches do sistema"}
+                ? DASHBOARD_MESSAGES.analysisFailed
+                : DASHBOARD_MESSAGES.idleSummary}
           </p>
           <div className="actions">
             {done && (
@@ -67,7 +72,7 @@ export function DashboardScreen() {
                 onClick={() => navigate("sistema")}
               >
                 <BrushCleaning />
-                Rever limpeza
+                {DASHBOARD_MESSAGES.reviewCleanup}
               </button>
             )}
             <button
@@ -77,24 +82,25 @@ export function DashboardScreen() {
             >
               <RefreshCw className={scanning ? "spin" : ""} />
               {scanning
-                ? "A analisar…"
+                ? DASHBOARD_MESSAGES.analyzingSystem
                 : done
-                  ? "Analisar novamente"
-                  : "Analisar sistema"}
+                  ? DASHBOARD_MESSAGES.analyzeNew
+                  : DASHBOARD_MESSAGES.analyzeSystem}
             </button>
           </div>
         </div>
       </section>
       <div className="between section-title">
-        <h2>Ferramentas</h2>
+        <h2>{DASHBOARD_MESSAGES.toolsTitle}</h2>
         {analyzedAt && (
           <small>
             <Clock3 />
-            Última análise:{" "}
-            {new Date(analyzedAt).toLocaleTimeString("pt-PT", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
+            {DASHBOARD_MESSAGES.lastAnalysisAt(
+              new Date(analyzedAt).toLocaleTimeString("pt-PT", {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+            )}
           </small>
         )}
       </div>
@@ -104,23 +110,29 @@ export function DashboardScreen() {
             [
               "programas",
               error
-                ? "Gerir programas"
-                : `${programs.length} programas instalados`,
-              "Gerir programas",
+                ? DASHBOARD_MESSAGES.programsManage
+                : DASHBOARD_MESSAGES.programsCount(programs.length),
+              DASHBOARD_MESSAGES.programsManage,
             ],
             [
               "sistema",
               done
-                ? `${formatSize(total)} a recuperar`
-                : "Temporários e caches",
-              "Ver categorias",
+                ? DASHBOARD_MESSAGES.toRecover(formatSize(total))
+                : DASHBOARD_MESSAGES.tempAndCaches,
+              DASHBOARD_MESSAGES.viewCategories,
             ],
             [
               "disco",
-              disk ? `${formatSize(disk.freeBytes)} livres` : "Explorar pastas",
-              "Explorar disco",
+              disk
+                ? DASHBOARD_MESSAGES.freeSpace(formatSize(disk.freeBytes))
+                : DASHBOARD_MESSAGES.exploreFolders,
+              DASHBOARD_MESSAGES.exploreDiskAction,
             ],
-            ["developer", "Caches e compilações", "Analisar caches"],
+            [
+              "developer",
+              DASHBOARD_MESSAGES.cachesAndBuilds,
+              DASHBOARD_MESSAGES.analyzeCaches,
+            ],
           ] as const
         ).map(([id, caption, action]) => (
           <button
@@ -141,10 +153,10 @@ export function DashboardScreen() {
       <div className="bottom">
         <section className="panel storage">
           <div className="between">
-            <h2>Armazenamento</h2>
+            <h2>{DASHBOARD_MESSAGES.storageTitle}</h2>
             <button
               className="icon"
-              title="Explorar disco"
+              title={DASHBOARD_MESSAGES.exploreDisk}
               onClick={() => navigate("disco")}
             >
               <ArrowUpRight />
@@ -164,37 +176,40 @@ export function DashboardScreen() {
                   />
                 </svg>
                 <strong>{percent}%</strong>
-                <small>utilizado</small>
+                <small>{DASHBOARD_MESSAGES.usedLabel}</small>
               </div>
               <div className="legend">
                 <b>
                   <HardDrive />
-                  Disco local ({disk.root.slice(0, 2)})
+                  {DASHBOARD_MESSAGES.driveLabel(disk.root.slice(0, 2))}
                 </b>
                 <p>
-                  Utilizado <strong>{formatSize(used)}</strong>
+                  {DASHBOARD_MESSAGES.usedWord}{" "}
+                  <strong>{formatSize(used)}</strong>
                 </p>
                 <p>
-                  Livre <strong>{formatSize(disk.freeBytes)}</strong>
+                  {DASHBOARD_MESSAGES.freeWord}{" "}
+                  <strong>{formatSize(disk.freeBytes)}</strong>
                 </p>
                 <p>
-                  Total <strong>{formatSize(disk.totalBytes)}</strong>
+                  {DASHBOARD_MESSAGES.totalWord}{" "}
+                  <strong>{formatSize(disk.totalBytes)}</strong>
                 </p>
               </div>
             </div>
           ) : (
-            <p className="dim">Capacidade indisponível.</p>
+            <p className="dim">{DASHBOARD_MESSAGES.capacityUnavailable}</p>
           )}
         </section>
         <section className="panel activity">
           <div className="between">
-            <h2>Atividade recente</h2>
+            <h2>{DASHBOARD_MESSAGES.recentActivityTitle}</h2>
             <button className="text" onClick={() => navigate("relatorio")}>
-              Ver tudo <ArrowRight />
+              {DASHBOARD_MESSAGES.viewAll} <ArrowRight />
             </button>
           </div>
           {!history.length && (
-            <p className="dim">Ainda não há operações nesta sessão.</p>
+            <p className="dim">{DASHBOARD_MESSAGES.noSessionOperations}</p>
           )}
           {history.slice(0, 3).map((op) => {
             const summary = summarizeOperation(op)!;
@@ -220,9 +235,9 @@ export function DashboardScreen() {
                 </div>
                 <strong>
                   {summary.failedCount
-                    ? "Com falhas"
+                    ? DASHBOARD_MESSAGES.withFailures
                     : uninstall
-                      ? "Concluída"
+                      ? DASHBOARD_MESSAGES.completedShort
                       : formatSize(summary.freedBytes)}
                 </strong>
               </button>

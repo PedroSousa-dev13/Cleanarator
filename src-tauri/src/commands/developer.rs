@@ -4,9 +4,27 @@
 // o único caminho Docker é `delete_docker_images` — só ids confirmados,
 // nunca volumes.
 
-use crate::core::delete::DeleteItemResult;
+use crate::core::delete::{DeleteItemResult, DeleteMode};
 use crate::core::delete::blocklist::Blocklist;
-use crate::core::developer::{self, DeveloperScanReport};
+use crate::core::developer::{
+    self, DevNotRemovableReason, DevRemoval, DevRootReport, DeveloperScanReport,
+};
+use crate::core::settings::{self, ExclusionList};
+
+fn apply_exclusions(roots: &mut [DevRootReport], exclusions: &ExclusionList) {
+    if exclusions.is_empty() {
+        return;
+    }
+    for root in roots {
+        for artifact in &mut root.artifacts {
+            if exclusions.is_excluded(&artifact.path) {
+                artifact.removal = DevRemoval::NotRemovable {
+                    reason: DevNotRemovableReason::Excluded,
+                };
+            }
+        }
+    }
+}
 use crate::core::docker;
 
 /// Analisa as pastas raiz escolhidas pelo utilizador e mede os artefactos de
@@ -24,12 +42,15 @@ pub async fn analyze_developer_caches(
         .collect();
     if roots.is_empty() {
         // Nunca se varre o disco inteiro por defeito: sem pastas, sem análise.
-        return Err("Nenhuma pasta raiz foi indicada.".to_string());
+        // Código de erro estável — o texto PT-PT vive em messages.ts.
+        return Err("noRoots".to_string());
     }
 
     tauri::async_runtime::spawn_blocking(move || {
         let blocklist = Blocklist::windows_default();
-        let root_reports = developer::analyze_developer_roots(&roots, &blocklist);
+        let mut root_reports = developer::analyze_developer_roots(&roots, &blocklist);
+        let current = settings::load_current().settings;
+        apply_exclusions(&mut root_reports, &ExclusionList::from_settings(&current));
         let docker_report = (!projects_only.unwrap_or(false))
             .then(|| docker::collect_docker(&mut docker::run_docker_cli));
         DeveloperScanReport {
@@ -38,15 +59,68 @@ pub async fn analyze_developer_caches(
         }
     })
     .await
-    .map_err(|e| format!("A análise falhou: {e}"))
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn analyze_global_caches() -> Result<Vec<developer::DevRootReport>, ()> {
-    tauri::async_runtime::spawn_blocking(|| developer::global_caches(&Blocklist::windows_default()))
+    tauri::async_runtime::spawn_blocking(|| {
+        let current = settings::load_current().settings;
+        match developer::global_caches(&Blocklist::windows_default()) {
+            Ok(mut roots) => {
+                apply_exclusions(&mut roots, &ExclusionList::from_settings(&current));
+                Ok(roots)
+            }
+            Err(_) => Err(()),
+        }
+    })
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
+}
+
+/// M3.1: discos virtuais WSL/Docker Desktop encontrados (só leitura).
+#[tauri::command]
+pub async fn list_vhdx_disks() -> Vec<crate::core::vhdx::VhdxDisk> {
+    tauri::async_runtime::spawn_blocking(crate::core::vhdx::discover_vhdx)
+        .await
+        .unwrap_or_default()
+}
+
+/// M3.1: compacta um vhdx (nunca apaga) num relançamento elevado. O disco é
+/// revalidado contra a descoberta real antes de lançar o worker.
+#[tauri::command]
+pub async fn compact_vhdx(disk: crate::core::vhdx::VhdxDisk) -> crate::core::vhdx::CompactRunResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let discovered = crate::core::vhdx::discover_vhdx();
+        match discovered
+            .into_iter()
+            .find(|candidate| candidate.path.eq_ignore_ascii_case(&disk.path))
+        {
+            Some(real) => crate::core::vhdx::run_compact(real),
+            None => crate::core::vhdx::CompactRunResult {
+                status: crate::core::vhdx::CompactStatus::InvalidDisk,
+                disk_id: disk.id,
+                path: disk.path,
+                strategy: crate::core::vhdx::CompactStrategy::Diskpart,
+                before_bytes: disk.size_bytes,
+                after_bytes: disk.size_bytes,
+                saved_bytes: 0,
+                steps: Vec::new(),
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|_| crate::core::vhdx::CompactRunResult {
+        status: crate::core::vhdx::CompactStatus::WorkerFailed,
+        disk_id: String::new(),
+        path: String::new(),
+        strategy: crate::core::vhdx::CompactStrategy::Diskpart,
+        before_bytes: 0,
+        after_bytes: 0,
+        saved_bytes: 0,
+        steps: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -60,9 +134,21 @@ pub async fn analyze_docker() -> Result<docker::DockerReport, ()> {
 /// interface (FR-10), via `docker rmi`. Volumes nunca são apagados aqui.
 /// Cada id devolve sempre um resultado com motivo.
 #[tauri::command]
-pub async fn delete_docker_images(ids: Vec<String>) -> Result<Vec<DeleteItemResult>, String> {
+pub async fn delete_docker_images(
+    ids: Vec<String>,
+    mode: DeleteMode,
+) -> Result<Vec<DeleteItemResult>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        docker::delete_docker_images(&mut docker::run_docker_cli, &ids)
+        let results = docker::delete_docker_images(&mut docker::run_docker_cli, &ids, mode);
+        if mode != DeleteMode::Simulate && !results.is_empty() {
+            crate::core::diagnostics::log_operation_best_effort(
+                "dockerCleanup",
+                mode,
+                &results,
+                None,
+            );
+        }
+        results
     })
     .await
     .map_err(|e| e.to_string())
@@ -179,6 +265,6 @@ mod tests {
     fn command_without_roots_refuses_instead_of_scanning_everything() {
         let error = invoke_analyze(vec!["  ".to_string()]).expect_err("sem pastas tem de falhar");
         let message = error.as_str().unwrap_or_default();
-        assert!(message.contains("pasta"), "motivo esperado: {error}");
+        assert_eq!(message, "noRoots", "código tipado esperado: {error}");
     }
 }

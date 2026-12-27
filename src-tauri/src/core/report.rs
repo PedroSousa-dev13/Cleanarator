@@ -205,7 +205,13 @@ mod tests {
             ok_file.to_string_lossy().into_owned(),
             missing.to_string_lossy().into_owned(),
         ];
-        let results = delete::delete_items(&paths, &Blocklist::windows_default(), |_| {});
+        let results = delete::delete_items(
+            &paths,
+            delete::DeleteMode::Permanent,
+            &Blocklist::windows_default(),
+            &crate::core::settings::ExclusionList::default(),
+            |_| {},
+        );
         assert_eq!(results.len(), 2);
 
         // Mapeamento que a interface faz: estado PT-PT + motivo por item.

@@ -13,11 +13,6 @@ import {
 import { formatSize } from "../lib/format";
 import type { CategoryReport } from "../api";
 
-const CONTEXT_TITLE = "Limpeza do sistema";
-
-/** Vista Limpeza do Sistema (FR-05/06/07): análise só-leitura por categoria,
- * seleção e pré-visualização obrigatória no diálogo transversal (P-04).
- * A vista nunca apaga: só mede e envia a lista confirmada pelo diálogo. */
 export function SystemCleanupScreen() {
   const [storageError, setStorageError] = useState(false);
   const section = useCurrentView((s) => s.section);
@@ -49,7 +44,6 @@ export function SystemCleanupScreen() {
     [analyze],
   );
 
-  // Cada análise nova repõe o plano: seleção antiga não sobrevive.
   useEffect(() => {
     if (status !== "done") return;
     setCandidates(
@@ -58,6 +52,7 @@ export function SystemCleanupScreen() {
           ...item,
           categoryId: report.id,
           categoryLabel: SYSTEM_CLEAN_CATEGORY_LABELS[report.id],
+          requiresAdmin: item.requiresAdmin || report.requiresAdmin,
         })),
       ),
     );
@@ -80,10 +75,10 @@ export function SystemCleanupScreen() {
     reports.every((report) => report.items.length === 0);
 
   const checkedCount = candidates.filter(
-    (item) => !item.protected && checked.has(item.path),
+    (item) => !item.protected && !item.excluded && checked.has(item.path),
   ).length;
   const checkedBytes = candidates
-    .filter((item) => !item.protected && checked.has(item.path))
+    .filter((item) => !item.protected && !item.excluded && checked.has(item.path))
     .reduce((total, item) => total + item.sizeBytes, 0);
 
   return (
@@ -131,8 +126,7 @@ export function SystemCleanupScreen() {
         <>
           {incompleteScan && (
             <p className="panel scan-notice" role="status">
-              A análise ficou incompleta. Podes rever os resultados das
-              localizações analisadas.
+              {SYSTEM_CLEAN_MESSAGES.incompleteScanNotice}
             </p>
           )}
           <div className="panel categories">
@@ -153,7 +147,9 @@ export function SystemCleanupScreen() {
                 type="button"
                 className="btn primary"
                 disabled={checkedCount === 0 || dialogOpen}
-                onClick={() => openDialog(CONTEXT_TITLE)}
+                onClick={() =>
+                  openDialog(SYSTEM_CLEAN_MESSAGES.contextTitle)
+                }
               >
                 {SYSTEM_CLEAN_MESSAGES.previewButton}
               </button>
@@ -163,13 +159,10 @@ export function SystemCleanupScreen() {
       )}
       {(section === "all" || section === "windows") && (
         <div className="panel windows">
-          <h3>Armazenamento do Windows</h3>
-          <p className="dim">
-            Os temporários protegidos e as atualizações são geridos pelo
-            Windows.
-          </p>
+          <h3>{SYSTEM_CLEAN_MESSAGES.windowsStorageTitle}</h3>
+          <p className="dim">{SYSTEM_CLEAN_MESSAGES.windowsStorageBody}</p>
           {isDemo || storageError ? (
-            <p>Definições → Sistema → Armazenamento → Ficheiros temporários</p>
+            <p>{SYSTEM_CLEAN_MESSAGES.windowsStorageDemoPath}</p>
           ) : (
             <button
               className="text"
@@ -179,7 +172,7 @@ export function SystemCleanupScreen() {
                 )
               }
             >
-              Abrir Armazenamento do Windows ↗
+              {SYSTEM_CLEAN_MESSAGES.windowsStorageOpenButton}
             </button>
           )}
         </div>
@@ -191,13 +184,17 @@ export function SystemCleanupScreen() {
 function CategoryCard({ report }: { report: CategoryReport }) {
   const { setCategoryChecked, candidates, checked } = useDeletionPlan();
   const label = SYSTEM_CLEAN_CATEGORY_LABELS[report.id];
-  const deletable = report.items.filter((item) => !item.protected);
-  const protectedCount = report.items.length - deletable.length;
+  const deletable = report.items.filter((item) => !item.protected && !item.excluded);
+  const protectedCount = report.items.filter((item) => item.protected).length;
   const selected = deletable.filter((item) => checked.has(item.path));
   const all = deletable.length > 0 && selected.length === deletable.length;
   const toggle = useDeletionPlan((s) => s.toggleItem);
-  const protectedOnly =
-    report.id === "systemTemp" || report.id === "windowsUpdateTemp";
+  const sizeSubLabel = report.requiresAdmin
+    ? SYSTEM_CLEAN_MESSAGES.adminBadge
+    : report.id === "recycleBin"
+      ? SYSTEM_CLEAN_MESSAGES.irreversibleBadge
+      : SYSTEM_CLEAN_MESSAGES.filesCount(report.fileCount);
+
   return (
     <div className="category">
       <input
@@ -216,23 +213,24 @@ function CategoryCard({ report }: { report: CategoryReport }) {
             {label}
             <small>{SYSTEM_CLEAN_CATEGORY_HINTS[report.id]}</small>
           </span>
-          <span className={protectedOnly ? "dim" : "ok"}>
+          <span className={report.requiresAdmin ? "dim" : "ok"}>
             {formatSize(report.totalBytes)}
-            <small>
-              {protectedOnly
-                ? "Protegido"
-                : report.id === "recycleBin"
-                  ? "Irreversível"
-                  : `${report.fileCount} ficheiros`}
-            </small>
+            <small>{sizeSubLabel}</small>
           </span>
         </summary>
         {report.error && (
           <p className="fail">{SCAN_ERROR_MESSAGES[report.error.code]}</p>
         )}
-        {!report.items.length && <p className="dim">Sem itens disponíveis.</p>}
+        {report.requiresAdmin && (
+          <p className="dim">{SYSTEM_CLEAN_MESSAGES.adminCategoryHint}</p>
+        )}
+        {!report.items.length && (
+          <p className="dim">{SYSTEM_CLEAN_MESSAGES.noItems}</p>
+        )}
         {!!protectedCount && (
-          <p className="dim">{protectedCount} itens protegidos pelo Windows</p>
+          <p className="dim">
+            {SYSTEM_CLEAN_MESSAGES.protectedCountNote(protectedCount)}
+          </p>
         )}
         {report.locations.map((path) => (
           <p className="path dim" key={path}>
@@ -244,12 +242,16 @@ function CategoryCard({ report }: { report: CategoryReport }) {
             <label key={item.path}>
               <input
                 type="checkbox"
-                disabled={item.protected}
-                checked={checked.has(item.path)}
+                disabled={item.protected || Boolean(item.excluded)}
+                checked={!item.excluded && checked.has(item.path)}
                 onChange={() => toggle(item.path)}
               />
               <span className="path">{item.path}</span>
-              <small>{formatSize(item.sizeBytes)}</small>
+              <small>
+                {item.excluded
+                  ? SYSTEM_CLEAN_MESSAGES.excludedBadge
+                  : formatSize(item.sizeBytes)}
+              </small>
             </label>
           ))}
         </div>

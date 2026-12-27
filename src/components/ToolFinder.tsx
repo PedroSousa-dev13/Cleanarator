@@ -2,17 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Search, X } from "lucide-react";
 import { GROUPS, VIEWS, type SectionId } from "../state/navigation";
 import { useCurrentView } from "../state/useCurrentView";
+import { TOOLFINDER_MESSAGES } from "../i18n/messages";
 
 const normalize = (value: string) =>
   value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
-const aliases: Partial<Record<SectionId, string>> = {
-  installed:
-    "atualizar programas aplicações remover desinstalar resíduos registo",
-  projects: "build builds rust cargo node.js next.js python",
-  tools: "registry cache pacotes dependências",
-  map: "escolher pasta disco uso espaço cancelar análise",
-  report: "exportar relatório csv recuperar registo",
-};
+const aliases: Partial<Record<SectionId, string>> = TOOLFINDER_MESSAGES.aliases;
 const destinations = GROUPS.flatMap((group) =>
   group.views.flatMap((view) =>
     VIEWS[view].sections.map((section) => ({
@@ -61,17 +55,17 @@ export function ToolFinder() {
       <button
         className="finder-btn"
         onClick={open}
-        aria-label="Pesquisar ferramentas"
+        aria-label={TOOLFINDER_MESSAGES.buttonLabel}
         aria-keyshortcuts="Control+k"
       >
         <Search />
-        <span>Pesquisar ferramentas</span>
+        <span>{TOOLFINDER_MESSAGES.buttonLabel}</span>
         <kbd>Ctrl K</kbd>
       </button>
       <dialog
         ref={ref}
         className="finder"
-        aria-label="Mapa de ferramentas"
+        aria-label={TOOLFINDER_MESSAGES.dialogLabel}
         onClose={() => setQuery("")}
       >
         <div className="between">
@@ -79,8 +73,8 @@ export function ToolFinder() {
           <input
             type="search"
             value={query}
-            aria-label="Pesquisar menus e funções"
-            placeholder="Pesquisar menus e funções…"
+            aria-label={TOOLFINDER_MESSAGES.searchLabel}
+            placeholder={TOOLFINDER_MESSAGES.searchPlaceholder}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && results.length) go(results[0]);
@@ -88,7 +82,7 @@ export function ToolFinder() {
           />
           <button
             className="icon"
-            aria-label="Fechar"
+            aria-label={TOOLFINDER_MESSAGES.shortcutClose}
             onClick={() => ref.current?.close()}
           >
             <X />
@@ -97,7 +91,7 @@ export function ToolFinder() {
         <div className="matches" key={query}>
           {!results.length && (
             <p className="dim">
-              Sem resultados. Experimenta «Cargo» ou «temporários».
+              {TOOLFINDER_MESSAGES.noResults}
             </p>
           )}
           {results.map((item, index) => (

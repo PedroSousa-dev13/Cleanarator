@@ -1,6 +1,20 @@
 mod commands;
 mod core;
 
+/// Ponto de entrada headless do worker elevado (M0.1): quando a linha de
+/// comando contém `--elevated-job <ficheiro>`, executa o job sem Tauri/WebView
+/// e devolve o código de saída a usar em `std::process::exit`.
+pub fn run_elevated_worker_cli_from_env() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    core::elevation::parse_worker_cli(&args)
+}
+
+/// M3.1: worker headless de compactação de vhdx (`--compact-vhdx <ficheiro>`).
+pub fn run_compact_worker_cli_from_env() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    core::vhdx::parse_compact_worker_cli(&args)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -12,17 +26,31 @@ pub fn run() {
             commands::scan::disk_capacity,
             commands::scan::analyze_disk,
             commands::scan::cancel_disk_scan,
+            commands::scan::list_disk_scans,
+            commands::scan::compare_disk_scans,
             commands::system_clean::analyze_system_clean,
             commands::developer::analyze_global_caches,
             commands::developer::analyze_docker,
+            commands::developer::list_vhdx_disks,
+            commands::developer::compact_vhdx,
             commands::developer::analyze_developer_caches,
             commands::developer::delete_docker_images,
             commands::delete::delete_items,
+            commands::settings::load_settings,
+            commands::settings::save_settings,
+            commands::diagnostics::export_diagnostics,
+            commands::elevation::get_action_capabilities,
+            commands::elevation::run_elevated_delete,
             commands::inventory::list_installed_programs,
             commands::report::export_report_csv,
             commands::uninstall::uninstall_program,
             commands::uninstall::detect_residuals,
             commands::uninstall::delete_registry_residuals,
+            commands::uninstall::begin_uninstall_snapshot,
+            commands::uninstall::list_running_under,
+            commands::uninstall::complete_uninstall_analysis,
+            commands::uninstall::run_traced_install,
+            commands::uninstall::get_program_icon,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,6 +1,7 @@
 import { Monitor, X } from "lucide-react";
 import { GROUPS, VIEWS, type ViewId } from "../state/navigation";
 import { isDemo } from "../api";
+import { SIDEBAR_MESSAGES } from "../i18n/messages";
 export function Sidebar({
   current,
   onNavigate,
@@ -29,11 +30,11 @@ export function Sidebar({
       <div className="brand">
         <img src="/mark.svg" alt="" />
         Cleanarator
-        <button className="mobile" onClick={close} aria-label="Fechar menu">
+        <button className="mobile" onClick={close} aria-label={SIDEBAR_MESSAGES.closeMenu}>
           <X />
         </button>
       </div>
-      <nav aria-label="Navegação principal">
+      <nav aria-label={SIDEBAR_MESSAGES.navAriaLabel}>
         {GROUPS.map((group) => (
           <div key={group.label}>
             {group.label && <div className="caption">{group.label}</div>}
@@ -47,7 +48,7 @@ export function Sidebar({
           <strong>{isDemo ? "Windows 11" : "Windows"}</strong>
           <small>
             <i />
-            {isDemo ? "Modo de demonstração" : "Aplicação local"}
+            {isDemo ? SIDEBAR_MESSAGES.demoMode : SIDEBAR_MESSAGES.localApp}
           </small>
         </div>
       </div>

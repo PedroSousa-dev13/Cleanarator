@@ -8,6 +8,26 @@ export interface Capacity {
   totalBytes: number;
   freeBytes: number;
 }
+export type ScanBackend = "walk" | "mft";
+
+export type FileTypeCategory =
+  | "video"
+  | "image"
+  | "iso"
+  | "archive"
+  | "memoryDump"
+  | "audio"
+  | "document"
+  | "code"
+  | "executable"
+  | "other";
+
+export interface TypeUsage {
+  category: FileTypeCategory;
+  bytes: number;
+  fileCount: number;
+}
+
 export interface DiskReport {
   items: ScannedItem[];
   largest: ScannedItem[];
@@ -15,6 +35,13 @@ export interface DiskReport {
   fileCount: number;
   skipped: number;
   omitted: number;
+  /** M4.1b: backend usado no varrimento (walk ou MFT NTFS). */
+  backend: ScanBackend;
+  /** M4.1a: pastas de topo reutilizadas da cache incremental. */
+  cacheHits: number;
+  cacheMisses: number;
+  /** M4.3: agregação por tipo de ficheiro. */
+  byType: TypeUsage[];
 }
 export const diskCapacity = async (): Promise<Capacity> =>
   isDemo ? demo.capacity() : invoke("disk_capacity");
@@ -30,6 +57,10 @@ export interface ScannedItem {
   path: string;
   kind: ItemKind;
   sizeBytes: number;
+  /** Preenchido pelo Rust: bloqueado pela blocklist (não selecionável). */
+  protected?: boolean;
+  /** Preenchido pelo Rust: excluído nas definições (não selecionável). */
+  excluded?: boolean;
 }
 
 export type ScanErrorCode =
@@ -49,6 +80,10 @@ export interface InstalledProgram {
   uninstallString: string | null;
   /** Desinstalação silenciosa, quando o registo a tiver. */
   quietUninstallString: string | null;
+  /** M1.1: pasta de instalação normalizada (`InstallLocation`), quando válida. */
+  installLocation: string | null;
+  /** M1.1: caminho do ícone normalizado (`DisplayIcon` sem `,0`). */
+  displayIcon: string | null;
 }
 
 export type InventoryErrorCode = "accessDenied" | "io";
@@ -57,20 +92,77 @@ export interface InventoryError {
   code: InventoryErrorCode;
 }
 
+/** Modo de remoção (M0.2): Reciclagem por predefinição, permanente com
+ * confirmação extra, ou simulação sem qualquer escrita. */
+export type DeleteMode = "recycle" | "permanent" | "simulate";
+
 export type DeleteStatus =
   | "deleted"
+  | "recycled"
+  | "simulated"
   | "protected"
   | "permissionDenied"
   | "inUse"
   | "notFound"
   | "failed";
 
+/** Códigos tipados de motivo vindos do Rust — o texto PT-PT vive em messages.ts. */
+export type DeleteReason =
+  | "recycleFallbackNetworkVolume"
+  | "recycleFallbackUnavailable"
+  | "recycleFallbackShellPermanent"
+  | "recycleBinItem"
+  | "recycleAborted"
+  | "registryBackupSaved"
+  | "registryBackupFailed"
+  | "dockerPermanent"
+  | "elevationUacDeclined"
+  | "elevationTimedOut"
+  | "elevationLaunchFailed"
+  | "elevationWorkerFailed"
+  | "excludedByUser"
+  | "ancestorOfInstalledProgram";
+
 export interface DeleteItemResult {
   path: string;
+  /** Bytes efetivamente libertados (0 para reciclado, simulado ou falha). */
   freedBytes: number;
+  /** Bytes medidos do item antes da operação. */
+  sizeBytes: number;
   status: DeleteStatus;
-  /** Motivo adicional do executor (ex.: stderr da CLI Docker), quando existir. */
+  /** Código de motivo tipado (fallback de Reciclagem, UAC, cópia .reg, etc.). */
+  reason?: DeleteReason | null;
+  /** Caminho extra (ex.: localização do `.reg`) ou stderr técnico da CLI Docker. */
   detail?: string | null;
+}
+
+export type ActionId =
+  | "userTemp"
+  | "systemTemp"
+  | "windowsUpdateTemp"
+  | "browserCache"
+  | "recycleBin"
+  | "developerCache"
+  | "programFilesResidual"
+  | "registryHkcuResidual"
+  | "registryHklmResidual";
+
+export interface ActionCapability {
+  action: ActionId;
+  requiresAdmin: boolean;
+}
+
+export type ElevationStatus =
+  | "completed"
+  | "uacDeclined"
+  | "timedOut"
+  | "launchFailed"
+  | "workerFailed"
+  | "invalidJob";
+
+export interface ElevatedRunResult {
+  status: ElevationStatus;
+  results: DeleteItemResult[];
 }
 
 export interface DeleteProgressEvent {
@@ -103,13 +195,37 @@ export type ResidualType =
   | "programFiles86Folder"
   | "localAppDataFolder"
   | "roamingAppDataFolder"
+  | "installLocationFolder"
+  | "publisherFolder"
+  | "localAppDataProgramsFolder"
+  | "programDataFolder"
+  | "localLowFolder"
+  | "commonFilesFolder"
+  | "startMenuShortcut"
+  | "desktopShortcut"
   | "registryUninstallKey";
+
+/** M2.1: alvo de registo tipado — chave ou valor (`Run`/`RunOnce`). */
+export type RegistryTarget =
+  | { kind: "key"; path: string }
+  | { kind: "value"; key: string; name: string };
+
+/** Caminho de apresentação de um alvo de registo (chave ou `CHAVE\Valor`). */
+export function registryTargetPath(target: RegistryTarget): string {
+  return target.kind === "key" ? target.path : `${target.key}\\${target.name}`;
+}
 
 export interface Residual {
   path: string;
   residualType: ResidualType;
-  /** Bytes ocupados; 0 para chaves de registo. */
+  /** Bytes ocupados; 0 para entradas de registo. */
   sizeBytes: number;
+  /** M0.1: true para Program Files/ProgramData e chaves HKLM. */
+  requiresAdmin: boolean;
+  /** M1.1: false = só consulta (pasta InstallLocation enquanto instalado). */
+  removable: boolean;
+  /** M2.1: alvo tipado quando é uma entrada de registo. */
+  registry?: RegistryTarget | null;
 }
 
 export function listInstalledPrograms(): Promise<InstalledProgram[]> {
@@ -121,9 +237,32 @@ export function scanItems(path: string): Promise<ScannedItem[]> {
   return invoke<ScannedItem[]>("scan_items", { path });
 }
 
-export function deleteItems(paths: string[]): Promise<DeleteItemResult[]> {
-  if (isDemo) return demo.remove(paths);
-  return invoke<DeleteItemResult[]>("delete_items", { paths });
+export function deleteItems(
+  paths: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.remove(paths, mode);
+  return invoke<DeleteItemResult[]>("delete_items", { paths, mode });
+}
+
+/** Tabela de capacidades por ação (M0.1): permite marcar "Requer administrador". */
+export function getActionCapabilities(): Promise<ActionCapability[]> {
+  if (isDemo) return demo.actionCapabilities();
+  return invoke<ActionCapability[]>("get_action_capabilities");
+}
+
+/** Executa um lote elevado (um único UAC) agrupando ficheiros e alvos de registo. */
+export function runElevatedDelete(
+  paths: string[],
+  registryTargets: RegistryTarget[],
+  mode: DeleteMode,
+): Promise<ElevatedRunResult> {
+  if (isDemo) return demo.elevatedDelete(paths, registryTargets, mode);
+  return invoke<ElevatedRunResult>("run_elevated_delete", {
+    paths,
+    registryTargets,
+    mode,
+  });
 }
 
 export function onDeleteProgress(
@@ -150,10 +289,16 @@ export interface CleanItem {
   sizeBytes: number;
   /** true quando a blocklist recusa apagar (caminho protegido). */
   protected: boolean;
+  /** M0.1: true quando a remoção real exige administrador (UAC). */
+  requiresAdmin: boolean;
+  /** M0.3: true quando o utilizador excluiu este caminho nas definições. */
+  excluded?: boolean;
 }
 
 export interface CategoryReport {
   id: CleanCategoryId;
+  /** true quando a categoria exige administrador (ex.: Temp do Windows). */
+  requiresAdmin: boolean;
   /** Pastas efetivamente analisadas. */
   locations: string[];
   items: CleanItem[];
@@ -178,18 +323,32 @@ export function uninstallProgram(
   return invoke<UninstallResult>("uninstall_program", { uninstallString });
 }
 
-/** Deteta resíduos típicos de um programa (FR-03). Só leitura. */
-export function detectResiduals(programName: string): Promise<Residual[]> {
-  if (isDemo) return demo.residuals(programName);
-  return invoke<Residual[]>("detect_residuals", { programName });
+/** Deteta resíduos típicos de um programa (FR-03; M1.1/M1.2). Só leitura.
+ * `installed = true` marca a pasta `InstallLocation` como só consulta. */
+export function detectResiduals(
+  programName: string,
+  publisher: string | null,
+  installLocation: string | null,
+  installed: boolean,
+): Promise<Residual[]> {
+  if (isDemo) return demo.residuals(programName, publisher, installLocation, installed);
+  return invoke<Residual[]>("detect_residuals", {
+    programName,
+    publisher,
+    installLocation,
+    installed,
+  });
 }
 
-/** Apaga apenas as chaves de registo da lista confirmada (FR-04). */
+/** Remove apenas os alvos de registo confirmados (FR-04 + M0.2 + M2.1).
+ * Chaves nunca vão para a Reciclagem (sempre com cópia `.reg`); em `simulate`
+ * só valida e devolve `Simulated` sem exportar nem apagar. */
 export function deleteRegistryResiduals(
-  keys: string[],
+  targets: RegistryTarget[],
+  mode: DeleteMode,
 ): Promise<DeleteItemResult[]> {
-  if (isDemo) return demo.remove(keys);
-  return invoke<DeleteItemResult[]>("delete_registry_residuals", { keys });
+  if (isDemo) return demo.removeRegistry(targets, mode);
+  return invoke<DeleteItemResult[]>("delete_registry_residuals", { targets, mode });
 }
 
 // Etapa 6: Vertente developer — caches de build (FR-08/09/10)
@@ -208,9 +367,27 @@ export type DevArtifactType =
   | "pnpmStore"
   | "yarnCache"
   | "dockerImage"
-  | "dockerVolume";
+  | "dockerVolume"
+  | "goBuildCache"
+  | "goModCache"
+  | "composerCache"
+  | "mavenRepository"
+  | "condaPackages"
+  | "huggingFaceCache"
+  | "ollamaModels"
+  | "nugetPackages"
+  | "playwrightBrowsers"
+  | "puppeteerCache"
+  | "unityLibrary";
 
-export type DevNotRemovableReason = "manualConfirmation" | "unverifiedTarget" | "protected";
+/** M3.2: impacto de limpar um artefacto. */
+export type CacheImpact = "safe" | "redownload" | "manualOnly";
+
+export type DevNotRemovableReason =
+  | "manualConfirmation"
+  | "unverifiedTarget"
+  | "protected"
+  | "excluded";
 
 /** Como um artefacto pode ser removido; não apagáveis nunca chegam ao executor. */
 export type DevRemoval =
@@ -226,6 +403,14 @@ export interface DevArtifact {
   /** true quando a blocklist recusa apagar (caminho protegido). */
   protected: boolean;
   removal: DevRemoval;
+  /** M3.2: impacto de limpar (reconstruível, novo download ou manual). */
+  impact: CacheImpact;
+  /** M3.2: a ferramenta deve estar fechada antes de limpar. */
+  requiresClose: boolean;
+  /** M3.3: última modificação do conteúdo (ms epoch), quando conhecida. */
+  lastModifiedMs: number | null;
+  /** M3.2: remoção exige administrador. */
+  requiresAdmin: boolean;
 }
 
 export interface DevRootReport {
@@ -271,10 +456,14 @@ export async function analyzeDocker(): Promise<DeveloperScanReport> {
   return { roots: [], docker };
 }
 
-/** Apaga imagens Docker órfãs apenas pelos ids confirmados (nunca volumes). */
-export function deleteDockerImages(ids: string[]): Promise<DeleteItemResult[]> {
-  if (isDemo) return demo.remove(ids);
-  return invoke<DeleteItemResult[]>("delete_docker_images", { ids });
+/** Remove imagens Docker órfãs apenas pelos ids confirmados (nunca volumes).
+ * Em `simulate` não invoca `docker rmi`. */
+export function deleteDockerImages(
+  ids: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.removeDocker(ids, mode);
+  return invoke<DeleteItemResult[]>("delete_docker_images", { ids, mode });
 }
 
 // Etapa 7: Dashboard e relatório (FR-15)
@@ -312,4 +501,252 @@ export function exportReportCsv(
   path: string,
 ): Promise<void> {
   return invoke<void>("export_report_csv", { report, path });
+}
+
+// M0.3: Definições persistentes e exclusões
+
+export interface Settings {
+  /** Chave JSON em snake_case (`schema_version`) conforme contrato do núcleo. */
+  schema_version: number;
+  migratedLegacy: boolean;
+  lightTheme: boolean;
+  autoScan: boolean;
+  developerRoots: string[];
+  exclusions: string[];
+  rememberHistory: boolean;
+  /** Histórico persistido em JSON — validado com type guard ao ler na store. */
+  history: unknown[];
+}
+
+export type SettingsWarning = "corruptedReset" | "unknownSchemaReset";
+
+export interface SettingsLoadResult {
+  settings: Settings;
+  warning: SettingsWarning | null;
+}
+
+export function loadSettings(): Promise<SettingsLoadResult> {
+  if (isDemo) return demo.loadSettings();
+  return invoke<SettingsLoadResult>("load_settings");
+}
+
+export function saveSettings(settings: Settings): Promise<Settings> {
+  if (isDemo) return demo.saveSettings(settings);
+  return invoke<Settings>("save_settings", { settings });
+}
+
+// M0.5: Diagnóstico exportável
+
+export interface DiagnosticExportInfo {
+  path: string;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export type DiagnosticsErrorCode = "invalidPath" | "io";
+
+export function exportDiagnostics(path: string): Promise<DiagnosticExportInfo> {
+  if (isDemo) return demo.exportDiagnostics(path);
+  return invoke<DiagnosticExportInfo>("export_diagnostics", { path });
+}
+
+
+// M1.1/M1.2/M2.1/M2.2/M2.3/M2.4 — Fotografia, comparação, forced, traced, ícones
+
+export interface BeginSnapshotResult {
+  snapshotId: string;
+}
+
+export type SnapshotErrorCode = "io";
+export type UninstallAnalysisErrorCode = "snapshotNotFound" | "io";
+
+export type SnapshotEntryKind = "registryKey" | "registryValue" | "folder" | "shortcut";
+export type AnchorGroup = "probably" | "related";
+
+export interface SnapshotCandidate {
+  kind: SnapshotEntryKind;
+  /** Pasta/atalho, chave, ou `CHAVE\Valor` para valores de registo. */
+  path: string;
+  /** Para registo: chave (própria ou do valor). */
+  keyPath?: string | null;
+  valueName?: string | null;
+  group: AnchorGroup;
+  requiresAdmin: boolean;
+  /** `Services\<token>` — remoção manual com administrador. */
+  manualOnly: boolean;
+  sizeBytes: number;
+  firstSeenMs: number;
+}
+
+export type AnalysisSource = "snapshot" | "traced";
+
+export interface UninstallAnalysis {
+  snapshotId: string;
+  source: AnalysisSource;
+  traceId?: string | null;
+  candidates: SnapshotCandidate[];
+  filteredCount: number;
+}
+
+export interface RunningProcess {
+  pid: number;
+  name: string;
+  path: string | null;
+}
+
+export interface TracedInstallResult {
+  profileId: string;
+  programName: string;
+  entryCount: number;
+  savedPath: string;
+}
+
+export type TraceInstallErrorCode = "invalidPath" | "spawnFailed" | "nonZeroExit" | "timeout" | "io";
+
+/** M2.1/M2.2: tira e persiste a primeira fotografia antes da desinstalação. */
+export function beginUninstallSnapshot(): Promise<BeginSnapshotResult> {
+  if (isDemo) return demo.beginUninstallSnapshot();
+  return invoke<BeginSnapshotResult>("begin_uninstall_snapshot");
+}
+
+/** M2.2: executáveis em execução sob a `InstallLocation` (só lista, nunca mata). */
+export function listRunningUnder(
+  installLocation: string | null,
+): Promise<RunningProcess[]> {
+  if (isDemo) return demo.listRunningUnder(installLocation);
+  return invoke<RunningProcess[]>("list_running_under", { installLocation });
+}
+
+/** M2.1/M2.2/M2.3: segunda fotografia + diff + filtros (ou perfil rastreado). */
+export function completeUninstallAnalysis(
+  snapshotId: string,
+  programName: string,
+  publisher: string | null,
+  installLocation: string | null,
+): Promise<UninstallAnalysis> {
+  if (isDemo) return demo.completeUninstallAnalysis(snapshotId, programName, installLocation);
+  return invoke<UninstallAnalysis>("complete_uninstall_analysis", {
+    snapshotId,
+    programName,
+    publisher,
+    installLocation,
+  });
+}
+
+/** M2.3: rastreia uma instalação escolhida pelo utilizador. */
+export function runTracedInstall(
+  installerPath: string,
+  displayName?: string | null,
+): Promise<TracedInstallResult> {
+  if (isDemo) return demo.runTracedInstall(installerPath);
+  return invoke<TracedInstallResult>("run_traced_install", {
+    installerPath,
+    displayName: displayName ?? null,
+  });
+}
+
+/** M2.4: ícone do programa como data URL PNG (cache em disco); null = inicial. */
+export function getProgramIcon(displayIcon: string | null): Promise<string | null> {
+  if (isDemo) return demo.getProgramIcon(displayIcon);
+  return invoke<string | null>("get_program_icon", { displayIcon });
+}
+
+
+// M3.1 — WSL2 e Docker Desktop (compactação de vhdx; nunca apaga)
+
+export type VhdxKind = "wsl" | "dockerDesktop";
+
+export interface VhdxDisk {
+  id: string;
+  label: string;
+  path: string;
+  sizeBytes: number;
+  kind: VhdxKind;
+}
+
+export type CompactStrategy = "diskpart" | "optimizeVhd";
+export type CompactStep = "wslShutdown" | "diskpartCompact" | "optimizeVhd";
+export type CompactStatus =
+  | "completed"
+  | "uacDeclined"
+  | "timedOut"
+  | "launchFailed"
+  | "workerFailed"
+  | "invalidDisk";
+
+export interface StepOutcome {
+  step: CompactStep;
+  ok: boolean;
+  exitCode: number | null;
+}
+
+export interface CompactRunResult {
+  status: CompactStatus;
+  diskId: string;
+  path: string;
+  strategy: CompactStrategy;
+  beforeBytes: number;
+  afterBytes: number;
+  savedBytes: number;
+  steps: StepOutcome[];
+}
+
+export function listVhdxDisks(): Promise<VhdxDisk[]> {
+  if (isDemo) return demo.listVhdxDisks();
+  return invoke<VhdxDisk[]>("list_vhdx_disks");
+}
+
+export function compactVhdx(disk: VhdxDisk): Promise<CompactRunResult> {
+  if (isDemo) return demo.compactVhdx(disk);
+  return invoke<CompactRunResult>("compact_vhdx", { disk });
+}
+
+// M4.2 — Comparar varrimentos
+
+export interface DiskScanMeta {
+  id: string;
+  root: string;
+  scannedAtMs: number;
+  totalBytes: number;
+  fileCount: number;
+  backend: ScanBackend;
+}
+
+export interface FolderDelta {
+  path: string;
+  fromBytes: number;
+  toBytes: number;
+  deltaBytes: number;
+}
+
+export interface FileDelta {
+  path: string;
+  fromBytes: number;
+  toBytes: number;
+  deltaBytes: number;
+}
+
+export interface DiskComparison {
+  root: string;
+  from: DiskScanMeta;
+  to: DiskScanMeta;
+  totalDeltaBytes: number;
+  fileCountDelta: number;
+  folders: FolderDelta[];
+  grownFiles: FileDelta[];
+}
+
+export type ScanCompareErrorCode = "scanNotFound" | "io";
+
+export function listDiskScans(): Promise<DiskScanMeta[]> {
+  if (isDemo) return demo.listDiskScans();
+  return invoke<DiskScanMeta[]>("list_disk_scans");
+}
+
+export function compareDiskScans(
+  fromId: string,
+  toId: string,
+): Promise<DiskComparison> {
+  if (isDemo) return demo.compareDiskScans(fromId, toId);
+  return invoke<DiskComparison>("compare_disk_scans", { fromId, toId });
 }

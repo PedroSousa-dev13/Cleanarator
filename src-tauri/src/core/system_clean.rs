@@ -31,12 +31,19 @@ pub struct CleanItem {
     /// true quando a blocklist recusa apagar este caminho (caminho protegido).
     /// O item aparece no diálogo como não apagável, com motivo — nunca some.
     pub protected: bool,
+    /// true quando a remoção real exige administrador (M0.1). Não impede
+    /// selecionar: a UI oferece execução elevada agrupada.
+    pub requires_admin: bool,
+    /// true quando o utilizador excluiu este caminho nas definições (M0.3).
+    pub excluded: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryReport {
     pub id: CleanCategoryId,
+    /// true quando os itens desta categoria exigem administrador para apagar.
+    pub requires_admin: bool,
     /// Pastas efetivamente analisadas (as que existem).
     pub locations: Vec<String>,
     pub items: Vec<CleanItem>,
@@ -200,6 +207,7 @@ impl CategoryReport {
     fn empty(id: CleanCategoryId) -> Self {
         Self {
             id,
+            requires_admin: category_requires_admin(id),
             locations: Vec::new(),
             items: Vec::new(),
             file_count: 0,
@@ -209,20 +217,39 @@ impl CategoryReport {
     }
 }
 
+pub fn category_requires_admin(id: CleanCategoryId) -> bool {
+    use crate::core::elevation::ActionId;
+    crate::core::elevation::needs_admin(match id {
+        CleanCategoryId::UserTemp => ActionId::UserTemp,
+        CleanCategoryId::SystemTemp => ActionId::SystemTemp,
+        CleanCategoryId::WindowsUpdateTemp => ActionId::WindowsUpdateTemp,
+        CleanCategoryId::BrowserCache => ActionId::BrowserCache,
+        CleanCategoryId::RecycleBin => ActionId::RecycleBin,
+    })
+}
+
 /// Varre um local: adiciona itens, ficheiros e bytes ao relatório.
 /// Uma raiz inexistente é ignorada; uma raiz ilegível regista o motivo.
 fn absorb_location(report: &mut CategoryReport, location: &Path, blocklist: &Blocklist) {
+    let category_admin = report.requires_admin;
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
     match scan_directory(location) {
         Ok(items) => {
             report.locations.push(location.to_string_lossy().into_owned());
             for item in items {
                 report.file_count += count_files(Path::new(&item.path));
                 report.total_bytes += item.size_bytes;
+                let item_admin = category_admin
+                    || system_root.as_deref().is_some_and(|root| {
+                        crate::core::elevation::path_requires_admin(&item.path, root)
+                    });
                 report.items.push(CleanItem {
                     protected: blocklist.is_blocked(&item.path),
                     path: item.path,
                     kind: item.kind,
                     size_bytes: item.size_bytes,
+                    requires_admin: item_admin,
+                    excluded: false,
                 });
             }
         }
@@ -469,7 +496,13 @@ mod tests {
             .collect();
         assert_eq!(loose.len(), 1);
 
-        let results = delete_items(&loose, &Blocklist::windows_default(), |_| {});
+        let results = delete_items(
+            &loose,
+            crate::core::delete::DeleteMode::Permanent,
+            &Blocklist::windows_default(),
+            &crate::core::settings::ExclusionList::default(),
+            |_| {},
+        );
         assert!(results.iter().all(|r| r.status == DeleteStatus::Deleted));
         assert!(!base.join("user-temp").join("loose.tmp").exists());
         assert!(base.join("user-temp").join("sub").join("a.bin").exists());

@@ -31,8 +31,21 @@ def main():
             if response.status != 201:
                 raise RuntimeError(f'Falha ao publicar {file.name}')
         links.append({'name': file.name, 'url': url, 'link_type': 'package'})
+    description = (
+        'Beta do Cleanarator para Windows x64, compilada pela CI a partir de uma tag protegida.\n\n'
+        'Instala apenas um dos formatos: NSIS (`.exe`) ou MSI (`.msi`). Verifica o `SHA256SUMS.txt` anexo.\n\n'
+        'Os instaladores não estão assinados digitalmente; o Windows SmartScreen pode avisar. '
+        'Para suporte, anexa o diagnóstico exportado em Definições → Privacidade.\n\n'
+        'Destaques desta beta:\n'
+        '- Desinstalação com identidade, raízes extra, fotografia/comparação, limpeza forçada, instalação rastreada, lote e ícones.\n'
+        '- Modos de remoção: Reciclagem (predefinição), Simular (não escreve nada) e Permanente (confirmação extra), com elevação UAC por lote.\n'
+        '- Exclusões persistentes aplicadas no Rust e diagnóstico exportável em ZIP.\n'
+        '- Developer: compactação segura de discos virtuais WSL2/Docker Desktop (nunca os apaga) e tabela de caches extra com impacto e idade.\n'
+        '- Análise de disco mais rápida (paralela com cache incremental e backend MFT NTFS quando disponível), tipos de ficheiro, comparação de varrimentos e limpeza selecionada diretamente no mapa de disco.\n\n'
+        'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
+    )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',
-               'description': 'Publicação automatizada configurada pelo agente de IA OpenHands em nome do utilizador.\n\nBeta para testes. Instala apenas um dos formatos (EXE ou MSI). Instaladores não assinados. A eliminação de ficheiros é permanente.',
+               'description': description,
                'assets': {'links': links}}
     req = Request(f'{project}/releases', data=json.dumps(payload).encode(),
                   headers={**headers, 'Content-Type': 'application/json'})

@@ -6,6 +6,7 @@ import {
   type InstalledProgram,
 } from "../api";
 import { useSystemCleanAnalysis } from "./cleanup";
+import { useSettings } from "./settings";
 interface Workspace {
   disk: Capacity | null;
   programs: InstalledProgram[];
@@ -22,12 +23,15 @@ export const useWorkspace = create<Workspace>((set, get) => ({
   programs: [],
   loading: false,
   error: false,
-  light: localStorage.getItem("light") === "true",
-  automatic: localStorage.getItem("automatic") !== "false",
+  light: false,
+  automatic: true,
   toggle(key) {
     const value = !get()[key];
-    localStorage.setItem(key, String(value));
     set({ [key]: value });
+    // Persistência em %APPDATA%\Cleanarator\settings.json (M0.3), não localStorage.
+    void useSettings
+      .getState()
+      .save(key === "light" ? { lightTheme: value } : { autoScan: value });
   },
   async inventory() {
     if (get().loading) return;

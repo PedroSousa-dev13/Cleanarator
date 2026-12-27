@@ -12,10 +12,14 @@ import {
   deleteItems,
   deleteRegistryResiduals,
   onDeleteProgress,
+  registryTargetPath,
+  runElevatedDelete,
   type CategoryReport,
   type CleanItem,
   type DeleteItemResult,
+  type DeleteMode,
   type DevRemoval,
+  type RegistryTarget,
 } from "../api";
 import { DELETE_DIALOG_MESSAGES } from "../i18n/messages";
 import { useLastOperation, type LastOperation } from "./lastOperation";
@@ -53,12 +57,14 @@ export const useSystemCleanAnalysis = create<SystemCleanAnalysisState>()(
 
 // ---------- 2) Seleção + plano de eliminação + diálogo ----------
 
-export interface PlanItem extends CleanItem {
+export interface PlanItem extends Omit<CleanItem, "requiresAdmin"> {
   /**
    * Categoria do item — id da categoria de limpeza do sistema ou tipo de
    * artefacto developer. Serve de chave para a seleção por grupo.
    */
   categoryId: string;
+  /** M0.1: true quando a remoção real precisa de administrador (lote UAC). */
+  requiresAdmin?: boolean;
   /** Rótulo PT-PT da categoria, definido por quem constrói o plano. */
   categoryLabel: string;
   /**
@@ -66,7 +72,10 @@ export interface PlanItem extends CleanItem {
    * sistema de ficheiros, como os itens de limpeza do sistema.
    */
   removal?: DevRemoval;
+  /** true para itens de registo (a UI mostra a nota de cópia `.reg`). */
   registry?: boolean;
+  /** M2.1: alvo tipado (chave ou valor `Run`/`RunOnce`) quando é registo. */
+  registryTarget?: RegistryTarget | null;
 }
 
 /**
@@ -74,7 +83,7 @@ export interface PlanItem extends CleanItem {
  * seu modo de remoção não o marca como não apagável (ex.: volume Docker).
  */
 export function isDeletablePlanItem(item: PlanItem): boolean {
-  return !item.protected && item.removal?.code !== "notRemovable";
+  return !item.protected && !item.excluded && item.removal?.code !== "notRemovable";
 }
 
 export type DialogPhase = "confirming" | "deleting" | "done";
@@ -95,6 +104,10 @@ interface DeletionPlanState {
   /** Título de contexto do diálogo (ex.: "Limpeza do Sistema"). */
   contextTitle: string;
   phase: DialogPhase;
+  /** Modo de remoção (M0.2) — predefinição Reciclagem ao abrir o diálogo. */
+  mode: DeleteMode;
+  /** Checkbox extra obrigatória quando `mode === "permanent"`. */
+  permanentConfirmed: boolean;
   progress: DeleteProgress | null;
   /** Resultados por item após a operação (fase «done»). */
   results: DeleteItemResult[] | null;
@@ -104,6 +117,8 @@ interface DeletionPlanState {
   setCandidates: (items: PlanItem[], preselect?: boolean) => void;
   toggleItem: (path: string) => void;
   setCategoryChecked: (categoryId: string, checked: boolean) => void;
+  setMode: (mode: DeleteMode) => void;
+  setPermanentConfirmed: (value: boolean) => void;
   openDialog: (contextTitle: string) => void;
   closeDialog: () => void;
   confirm: () => Promise<void>;
@@ -115,6 +130,8 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
   dialogOpen: false,
   contextTitle: "",
   phase: "confirming",
+  mode: "recycle",
+  permanentConfirmed: false,
   progress: null,
   results: null,
   lastDeletedCount: 0,
@@ -165,6 +182,9 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
       return { checked };
     }),
 
+  setMode: (mode) => set({ mode, permanentConfirmed: false }),
+  setPermanentConfirmed: (value) => set({ permanentConfirmed: value }),
+
   openDialog: (contextTitle) =>
     set((state) =>
       state.checked.size === 0 || state.phase === "deleting"
@@ -172,6 +192,9 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
         : {
             dialogOpen: true,
             phase: "confirming",
+            // Predefinição segura (M0.2): Reciclagem em cada nova operação.
+            mode: "recycle",
+            permanentConfirmed: false,
             progress: null,
             results: null,
             contextTitle,
@@ -191,23 +214,38 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     ),
 
   confirm: async () => {
-    const { candidates, checked, phase, contextTitle } = get();
+    const { candidates, checked, phase, contextTitle, mode, permanentConfirmed } =
+      get();
     if (!get().dialogOpen || phase !== "confirming") return;
+    if (mode === "permanent" && !permanentConfirmed) return;
     // Só o confirmado e apagável: protegidos e não apagáveis nunca saem daqui.
     const targets = candidates.filter(
       (item) => checked.has(item.path) && isDeletablePlanItem(item),
     );
     if (targets.length === 0) return;
 
-    // Ficheiros/sistema passam pelo `delete_items` (blocklist revalidada);
-    // imagens Docker órfãs pelo `delete_docker_images` (só ids confirmados).
-    const filesystem = targets.filter(
-      (item) => !item.registry && item.removal?.code !== "dockerImage",
+    // M0.1: itens "Requer administrador" (só fora de Simulação) são agrupados
+    // num ÚNICO job elevado → um único aviso UAC para todo o lote.
+    const adminEligible =
+      mode === "simulate" ? [] : targets.filter((item) => item.requiresAdmin);
+    const localItems =
+      mode === "simulate"
+        ? targets
+        : targets.filter((item) => !item.requiresAdmin);
+
+    const filesystem = localItems.filter(
+      (item) => !item.registryTarget && item.removal?.code !== "dockerImage",
     );
-    const registry = targets.filter((item) => item.registry);
-    const dockerImages = targets.filter(
+    const registry = localItems.filter((item) => item.registryTarget);
+    const dockerImages = localItems.filter(
       (item) => item.removal?.code === "dockerImage",
     );
+    const adminPaths = adminEligible
+      .filter((item) => !item.registryTarget)
+      .map((item) => item.path);
+    const adminRegistry = adminEligible
+      .filter((item) => item.registryTarget)
+      .map((item) => item.registryTarget!);
 
     set({
       phase: "deleting",
@@ -221,42 +259,80 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     try {
       async function execute(
         items: PlanItem[],
-        run: (paths: string[]) => Promise<DeleteItemResult[]>,
+        run: (items: PlanItem[]) => Promise<DeleteItemResult[]>,
       ): Promise<DeleteItemResult[]> {
         if (!items.length) return [];
         try {
-          return await run(items.map((item) => item.path));
+          return await run(items);
         } catch {
+          // Sem string inline PT: a UI mostra DELETE_STATUS_MESSAGES.failed.
           return items.map(({ path }) => ({
             path,
             status: "failed",
             freedBytes: 0,
-            detail: "Resultado desconhecido. Volta a analisar.",
+            sizeBytes: 0,
+            detail: null,
+          }));
+        }
+      }
+      async function executeElevated(): Promise<DeleteItemResult[]> {
+        if (!adminPaths.length && !adminRegistry.length) return [];
+        try {
+          const out = await runElevatedDelete(
+            adminPaths,
+            adminRegistry,
+            mode,
+          );
+          return out.results;
+        } catch {
+          const all = [
+            ...adminPaths,
+            ...adminRegistry.map((target) => registryTargetPath(target)),
+          ];
+          return all.map((path) => ({
+            path,
+            status: "failed",
+            freedBytes: 0,
+            sizeBytes: 0,
+            detail: null,
           }));
         }
       }
       const results = (
         await Promise.all([
-          execute(filesystem, deleteItems),
-          execute(registry, deleteRegistryResiduals),
-          execute(dockerImages, deleteDockerImages),
+          execute(filesystem, (items) =>
+            deleteItems(
+              items.map((item) => item.path),
+              mode,
+            ),
+          ),
+          execute(registry, (items) =>
+            deleteRegistryResiduals(
+              items.map((item) => item.registryTarget!),
+              mode,
+            ),
+          ),
+          execute(dockerImages, (items) =>
+            deleteDockerImages(
+              items.map((item) => item.path),
+              mode,
+            ),
+          ),
+          executeElevated(),
         ])
       ).flat();
       const deletedCount = results.filter((r) => r.status === "deleted").length;
-      // Regista a operação para o relatório da vista Relatório (FR-15): a
-      // categoria de cada item vem do plano que o construiu.
       useLastOperation
         .getState()
         .record(buildOperation(contextTitle, targets, results));
-      // Não removemos os candidatos já apagados: a vista re-analisa ao fechar
-      // o diálogo e a store é repovoada a partir da análise fresca.
       set({ phase: "done", results, lastDeletedCount: deletedCount });
     } catch {
       const results = targets.map(({ path }) => ({
         path,
         status: "failed" as const,
         freedBytes: 0,
-        detail: "Não foi possível confirmar o resultado. Volta a analisar.",
+        sizeBytes: 0,
+        detail: null,
       }));
       useLastOperation
         .getState()
@@ -287,7 +363,9 @@ function buildOperation(
         DELETE_DIALOG_MESSAGES.reportOtherCategory,
       path: result.path,
       freedBytes: result.freedBytes,
+      sizeBytes: result.sizeBytes,
       status: result.status,
+      reason: result.reason ?? null,
       detail: result.detail ?? null,
     })),
   };
