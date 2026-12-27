@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { isDemo } from "../api";
+import { useCurrentView } from "../state/useCurrentView";
+import { useEffect, useState, useMemo } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Screen } from "../components/Screen";
 import { useSystemCleanAnalysis, useDeletionPlan } from "../state/cleanup";
@@ -11,22 +13,41 @@ import {
 import { formatSize } from "../lib/format";
 import type { CategoryReport } from "../api";
 
-const CONTEXT_TITLE = "Limpeza do Sistema";
+const CONTEXT_TITLE = "Limpeza do sistema";
 
 /** Vista Limpeza do Sistema (FR-05/06/07): análise só-leitura por categoria,
  * seleção e pré-visualização obrigatória no diálogo transversal (P-04).
  * A vista nunca apaga: só mede e envia a lista confirmada pelo diálogo. */
 export function SystemCleanupScreen() {
   const [storageError, setStorageError] = useState(false);
-  const { status, reports, analyze } = useSystemCleanAnalysis();
-  const { candidates, checked, dialogOpen, phase, setCandidates, openDialog } =
+  const section = useCurrentView((s) => s.section);
+  const { status, reports: all, analyze } = useSystemCleanAnalysis();
+  const reports = useMemo(
+    () =>
+      all.filter(
+        (r) =>
+          section === "all" ||
+          r.id === section ||
+          (section === "windows" &&
+            (r.id === "systemTemp" || r.id === "windowsUpdateTemp")),
+      ),
+    [all, section],
+  );
+  const { candidates, checked, dialogOpen, setCandidates, openDialog } =
     useDeletionPlan();
 
-  // Depois de uma operação concluída e do diálogo fechado, re-analisa para
-  // os cartões refletirem o estado real do disco.
-  useEffect(() => {
-    if (phase === "done" && !dialogOpen) void analyze();
-  }, [phase, dialogOpen, analyze]);
+  useEffect(
+    () =>
+      useDeletionPlan.subscribe((current, previous) => {
+        if (
+          previous.dialogOpen &&
+          previous.phase === "done" &&
+          !current.dialogOpen
+        )
+          void analyze();
+      }),
+    [analyze],
+  );
 
   // Cada análise nova repõe o plano: seleção antiga não sobrevive.
   useEffect(() => {
@@ -49,8 +70,13 @@ export function SystemCleanupScreen() {
 
   const hasResults = status === "done" && reports.length > 0;
   const incompleteScan = reports.some((report) => report.error !== null);
-  const allLocationsScanned = reports.every((report) => report.locations.length > 0);
-  const emptyScan = hasResults && !incompleteScan && allLocationsScanned &&
+  const allLocationsScanned = reports.every(
+    (report) => report.locations.length > 0,
+  );
+  const emptyScan =
+    hasResults &&
+    !incompleteScan &&
+    allLocationsScanned &&
     reports.every((report) => report.items.length === 0);
 
   const checkedCount = candidates.filter(
@@ -87,20 +113,6 @@ export function SystemCleanupScreen() {
         )}
       </div>
 
-      <section className="panel scan-notice" aria-labelledby="windows-storage-title">
-        <h3 id="windows-storage-title">Limpeza gerida pelo Windows</h3>
-        <p>Revê os ficheiros temporários do sistema e as opções de limpeza de atualizações em Armazenamento. O Windows apresenta as categorias disponíveis e pede confirmação antes da remoção.</p>
-        <button type="button" className="btn" onClick={async () => {
-          setStorageError(false);
-          try {
-            await openUrl("ms-settings:storagesense");
-          } catch {
-            setStorageError(true);
-          }
-        }}>Abrir Armazenamento do Windows</button>
-        {storageError && <p role="alert">Abre Definições → Sistema → Armazenamento → Ficheiros temporários.</p>}
-      </section>
-
       {status === "idle" && (
         <p className="panel empty">
           <strong>{SYSTEM_CLEAN_MESSAGES.notAnalyzedTitle}. </strong>
@@ -119,29 +131,58 @@ export function SystemCleanupScreen() {
         <>
           {incompleteScan && (
             <p className="panel scan-notice" role="status">
-              A análise ficou incompleta. Podes rever os resultados das localizações analisadas.
+              A análise ficou incompleta. Podes rever os resultados das
+              localizações analisadas.
             </p>
           )}
-          <div className="clean-cards">
+          <div className="panel categories">
             {reports.map((report) => (
               <CategoryCard key={report.id} report={report} />
             ))}
           </div>
 
-          <div className="clean-selection">
-            <p role="status" aria-live="polite">
-              {SYSTEM_CLEAN_MESSAGES.selectionSummary(checkedCount, formatSize(checkedBytes))}
-            </p>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={checkedCount === 0 || dialogOpen}
-              onClick={() => openDialog(CONTEXT_TITLE)}
-            >
-              {SYSTEM_CLEAN_MESSAGES.previewButton}
-            </button>
-          </div>
+          {section !== "windows" && (
+            <div className="clean-selection">
+              <p role="status" aria-live="polite">
+                {SYSTEM_CLEAN_MESSAGES.selectionSummary(
+                  checkedCount,
+                  formatSize(checkedBytes),
+                )}
+              </p>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={checkedCount === 0 || dialogOpen}
+                onClick={() => openDialog(CONTEXT_TITLE)}
+              >
+                {SYSTEM_CLEAN_MESSAGES.previewButton}
+              </button>
+            </div>
+          )}
         </>
+      )}
+      {(section === "all" || section === "windows") && (
+        <div className="panel windows">
+          <h3>Armazenamento do Windows</h3>
+          <p className="dim">
+            Os temporários protegidos e as atualizações são geridos pelo
+            Windows.
+          </p>
+          {isDemo || storageError ? (
+            <p>Definições → Sistema → Armazenamento → Ficheiros temporários</p>
+          ) : (
+            <button
+              className="text"
+              onClick={() =>
+                openUrl("ms-settings:storagesense").catch(() =>
+                  setStorageError(true),
+                )
+              }
+            >
+              Abrir Armazenamento do Windows ↗
+            </button>
+          )}
+        </div>
       )}
     </Screen>
   );
@@ -152,57 +193,67 @@ function CategoryCard({ report }: { report: CategoryReport }) {
   const label = SYSTEM_CLEAN_CATEGORY_LABELS[report.id];
   const deletable = report.items.filter((item) => !item.protected);
   const protectedCount = report.items.length - deletable.length;
-  const selectableBytes = deletable.reduce((total, item) => total + item.sizeBytes, 0);
-  const allChecked =
-    deletable.length > 0 && deletable.every((item) => checked.has(item.path));
-  const inPlan = candidates.some((item) => item.categoryId === report.id);
-
+  const selected = deletable.filter((item) => checked.has(item.path));
+  const all = deletable.length > 0 && selected.length === deletable.length;
+  const toggle = useDeletionPlan((s) => s.toggleItem);
+  const protectedOnly =
+    report.id === "systemTemp" || report.id === "windowsUpdateTemp";
   return (
-    <section className="panel clean-card">
-      <header>
-        <h3>{label}</h3>
-        <p className="dim">{SYSTEM_CLEAN_CATEGORY_HINTS[report.id]}</p>
-      </header>
-
-      {report.error ? (
-        <p role="status" className="dim">
-          {SYSTEM_CLEAN_MESSAGES.categoryError}{" "}
-          {SCAN_ERROR_MESSAGES[report.error.code]}
-        </p>
-      ) : report.locations.length === 0 ? (
-        <p className="dim">Nenhuma localização analisada.</p>
-      ) : null}
-      {report.locations.length > 0 && (
-        <>
-          <p>
-            {SYSTEM_CLEAN_MESSAGES.filesSummary(report.fileCount, formatSize(report.totalBytes))}
+    <div className="category">
+      <input
+        type="checkbox"
+        aria-label={label}
+        ref={(node) => {
+          if (node) node.indeterminate = !all && selected.length > 0;
+        }}
+        checked={all}
+        disabled={!deletable.length || !candidates.length}
+        onChange={() => setCategoryChecked(report.id, !all)}
+      />
+      <details>
+        <summary>
+          <span>
+            {label}
+            <small>{SYSTEM_CLEAN_CATEGORY_HINTS[report.id]}</small>
+          </span>
+          <span className={protectedOnly ? "dim" : "ok"}>
+            {formatSize(report.totalBytes)}
+            <small>
+              {protectedOnly
+                ? "Protegido"
+                : report.id === "recycleBin"
+                  ? "Irreversível"
+                  : `${report.fileCount} ficheiros`}
+            </small>
+          </span>
+        </summary>
+        {report.error && (
+          <p className="fail">{SCAN_ERROR_MESSAGES[report.error.code]}</p>
+        )}
+        {!report.items.length && <p className="dim">Sem itens disponíveis.</p>}
+        {!!protectedCount && (
+          <p className="dim">{protectedCount} itens protegidos pelo Windows</p>
+        )}
+        {report.locations.map((path) => (
+          <p className="path dim" key={path}>
+            {path}
           </p>
-          <p><strong>{formatSize(selectableBytes)}</strong> em itens selecionáveis</p>
-          <details className="clean-locations">
-            <summary>{SYSTEM_CLEAN_MESSAGES.locationsLabel} ({report.locations.length})</summary>
-            <ul>{report.locations.map((location) => <li key={location}>{location}</li>)}</ul>
-          </details>
-          {protectedCount > 0 && (
-            <p className="dim">
-              {protectedCount}{" "}
-              {protectedCount === 1
-                ? SYSTEM_CLEAN_MESSAGES.protectedItem
-                : `${SYSTEM_CLEAN_MESSAGES.protectedItem}s`}
-            </p>
-          )}
-          {deletable.length > 0 && inPlan && (
-            <label className="clean-select">
+        ))}
+        <div className="file-list">
+          {report.items.map((item) => (
+            <label key={item.path}>
               <input
                 type="checkbox"
-                checked={allChecked}
-                onChange={() => setCategoryChecked(report.id, !allChecked)}
-                aria-label={SYSTEM_CLEAN_MESSAGES.selectCategory(label)}
-              />{" "}
-              {SYSTEM_CLEAN_MESSAGES.selectAll}
+                disabled={item.protected}
+                checked={checked.has(item.path)}
+                onChange={() => toggle(item.path)}
+              />
+              <span className="path">{item.path}</span>
+              <small>{formatSize(item.sizeBytes)}</small>
             </label>
-          )}
-        </>
-      )}
-    </section>
+          ))}
+        </div>
+      </details>
+    </div>
   );
 }

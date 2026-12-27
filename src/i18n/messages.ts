@@ -84,7 +84,7 @@ export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
   programFiles86Folder: "Pasta em Program Files (x86)",
   localAppDataFolder: "Pasta em AppData\\Local",
   roamingAppDataFolder: "Pasta em AppData\\Roaming",
-  registryUninstallKey: "Chave de registo órfã",
+  registryUninstallKey: "Chave de desinstalação",
 };
 
 export const UNINSTALL_MESSAGES = {
@@ -113,18 +113,18 @@ export const UNINSTALL_MESSAGES = {
 // Etapa 5: Limpeza do Sistema + diálogo de confirmação transversal (FR-05/06/07)
 
 export const SYSTEM_CLEAN_CATEGORY_LABELS: Record<CleanCategoryId, string> = {
-  userTemp: "%TEMP% do utilizador",
-  systemTemp: "Temp do sistema",
-  windowsUpdateTemp: "Temp do Windows Update",
+  userTemp: "Temporários do utilizador",
+  systemTemp: "Temporários do Windows",
+  windowsUpdateTemp: "Windows Update",
   browserCache: "Cache do navegador",
-  recycleBin: "Lixeira",
+  recycleBin: "Reciclagem",
 };
 
 export const SYSTEM_CLEAN_CATEGORY_HINTS: Record<CleanCategoryId, string> = {
   userTemp: "Ficheiros temporários da sessão do utilizador.",
   systemTemp: "Ficheiros temporários do Windows (C:\\Windows\\Temp).",
   windowsUpdateTemp: "Downloads já aplicados do Windows Update.",
-  browserCache: "Cache e Code Cache do Chrome, Edge e Brave.",
+  browserCache: "Cache e Code Cache do Chrome, Edge, Brave e Firefox.",
   recycleBin: "Conteúdo da Reciclagem da unidade do sistema.",
 };
 
@@ -158,16 +158,24 @@ export const SYSTEM_CLEAN_MESSAGES = {
 // Etapa 6: Vertente developer — caches de build (FR-08/09/10)
 
 export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
-  rustTarget: "Pasta target (Rust/Cargo)",
+  rustTarget: "Compilação Rust (target)",
+  cargoArchives: "Pacotes comprimidos do Cargo",
+  cargoSources: "Código extraído das dependências Cargo",
+  pipCache: "Cache pip",
+  pythonBytecode: "Bytecode Python (__pycache__)",
+  gradleCache: "Caches de compilação Gradle",
+  nugetCache: "Cache HTTP do NuGet",
+  nextCache: "Cache de compilação Next.js",
   nodeModules: "node_modules",
   npmCache: "Cache npm",
-  pnpmStore: "Armazém pnpm (.pnpm-store)",
+  pnpmStore: "Armazém pnpm",
   yarnCache: "Cache Yarn",
   dockerImage: "Imagem Docker órfã (dangling)",
   dockerVolume: "Volume Docker não utilizado",
 };
 
 export const DEV_NOT_REMOVABLE_MESSAGES: Record<DevNotRemovableReason, string> = {
+  unverifiedTarget: "A pasta target não foi identificada como uma compilação do Cargo. Apenas para consulta.",
   manualConfirmation:
     "Volume Docker: apagar pode perder dados — exige confirmação manual.",
   protected: "Caminho protegido do Windows — nunca é apagado.",
@@ -275,8 +283,8 @@ export const DASHBOARD_MESSAGES = {
 export const REPORT_MESSAGES = {
   emptyTitle: "Ainda sem operações de limpeza",
   emptyBody:
-    "Assim que apagarres o primeiro item — numa limpeza do sistema, developer ou resíduos — o relatório da operação aparece aqui.",
-  title: "Relatório da última operação",
+    "Depois de uma limpeza ou desinstalação, podes consultar os resultados aqui.",
+  title: "Relatório da operação",
   freed: (size: string) => `Espaço libertado: ${size}`,
   summary: (deleted: number, failed: number) =>
     `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${

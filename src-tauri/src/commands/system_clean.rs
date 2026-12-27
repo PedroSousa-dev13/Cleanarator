@@ -9,11 +9,11 @@ use crate::core::system_clean::{self, CategoryReport, SystemCleanRoots};
 /// Só leitura: nunca apaga nem modifica nada.
 #[tauri::command]
 pub async fn analyze_system_clean() -> Result<Vec<CategoryReport>, String> {
-    let roots = SystemCleanRoots::from_environment();
     let blocklist = Blocklist::windows_default();
     // A varredura pode demorar em pastas temporárias grandes; fora da
     // thread principal para não bloquear a interface (NFR-01).
     tauri::async_runtime::spawn_blocking(move || {
+        let roots = SystemCleanRoots::from_environment();
         let mut reports = system_clean::analyze_system_clean(&roots, &blocklist);
         for report in &mut reports {
             use system_clean::CleanCategoryId::{SystemTemp, WindowsUpdateTemp};

@@ -35,3 +35,5 @@ dist-ssr
 .mvp-run/
 src-dist/
 .ui-audit/
+
+/installers/

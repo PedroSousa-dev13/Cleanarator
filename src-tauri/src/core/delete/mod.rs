@@ -68,7 +68,8 @@ fn delete_one(path: &str, blocklist: &Blocklist) -> DeleteItemResult {
     }
 
     let target = Path::new(path);
-    let meta = match fs::metadata(target) {
+    if !target.is_absolute() { return outcome(path, 0, DeleteStatus::Protected); }
+    let meta = match crate::core::scan::plain_metadata(target) {
         Ok(meta) => meta,
         Err(err) => return outcome(path, 0, classify_delete_error(err)),
     };

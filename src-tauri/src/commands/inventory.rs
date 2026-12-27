@@ -1,8 +1,10 @@
 use crate::core::inventory::{read_installed_programs, InstalledProgram, InventoryError};
 
 #[tauri::command]
-pub fn list_installed_programs() -> Result<Vec<InstalledProgram>, InventoryError> {
-    read_installed_programs()
+pub async fn list_installed_programs() -> Result<Vec<InstalledProgram>, InventoryError> {
+    tauri::async_runtime::spawn_blocking(read_installed_programs)
+        .await
+        .map_err(|_| InventoryError::Io)?
 }
 
 #[cfg(all(test, windows))]
