@@ -1,20 +1,26 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     File,
     Directory,
 }
 
-#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedItem {
     pub path: String,
     pub kind: ItemKind,
     pub size_bytes: u64,
+    /// M4/disco: bloqueado pela blocklist — nunca apagável.
+    #[serde(default)]
+    pub protected: bool,
+    /// M0.3/disco: excluído nas definições do utilizador.
+    #[serde(default)]
+    pub excluded: bool,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +72,8 @@ pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
             path: child.to_string_lossy().into_owned(),
             kind,
             size_bytes: entry_size(&child, is_dir),
+            protected: false,
+            excluded: false,
         });
     }
     Ok(items)
@@ -74,27 +82,48 @@ pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
 /// Tamanho de um caminho: ficheiro = tamanho; diretório = soma recursiva.
 /// Não segue links simbólicos, evitando ciclos.
 pub fn entry_size(path: &Path, is_dir: bool) -> u64 {
+    tree_stats(path, is_dir).0
+}
+
+/// (tamanho total em bytes, última modificação em ms desde epoch) de um
+/// caminho. Para diretórios percorre recursivamente (sem seguir links) e
+/// devolve a modificação mais recente entre os ficheiros — base da idade do
+/// projeto (M3.3).
+pub fn tree_stats(path: &Path, is_dir: bool) -> (u64, Option<u64>) {
     if is_dir {
-        dir_size(path)
+        dir_stats(path)
     } else {
-        fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+        match fs::metadata(path) {
+            Ok(meta) => (meta.len(), meta.modified().ok().and_then(to_epoch_ms)),
+            Err(_) => (0, None),
+        }
     }
 }
 
-fn dir_size(path: &Path) -> u64 {
+fn to_epoch_ms(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn dir_stats(path: &Path) -> (u64, Option<u64>) {
     let mut total = 0u64;
+    let mut latest: Option<u64> = None;
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             if is_link(&meta) { continue; }
             if meta.is_dir() {
-                total += dir_size(&entry.path());
+                let (size, modified) = dir_stats(&entry.path());
+                total += size;
+                latest = latest.max(modified);
             } else {
                 total += meta.len();
+                latest = latest.max(meta.modified().ok().and_then(to_epoch_ms));
             }
         }
     }
-    total
+    (total, latest)
 }
 
 pub(crate) fn map_scan_error(err: std::io::Error) -> ScanError {

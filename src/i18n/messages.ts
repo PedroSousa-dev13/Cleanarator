@@ -1,5 +1,6 @@
 import type {
   CleanCategoryId,
+  DeleteReason,
   DeleteStatus,
   DevArtifactType,
   DevNotRemovableReason,
@@ -9,17 +10,56 @@ import type {
   UninstallStatus,
   UninstallFailure,
   ResidualType,
+  SnapshotEntryKind,
+  AnchorGroup,
+  CacheImpact,
+  VhdxKind,
+  CompactStatus,
+  ScanBackend,
+  FileTypeCategory,
 } from "../api";
 
 // PT-PT por chave (proposta da arquitetura, secção 5). Os códigos vêm do Rust
 // e são mapeados aqui — nada de texto do sistema em inglês na interface.
 export const DELETE_STATUS_MESSAGES: Record<DeleteStatus, string> = {
   deleted: "Item apagado.",
+  recycled: "Movido para a Reciclagem.",
+  simulated: "Simulado — nada foi alterado.",
   protected: "Caminho protegido do Windows — nunca é apagado.",
   permissionDenied: "Sem permissão para apagar.",
   inUse: "Em uso por outro programa.",
   notFound: "Já não existe.",
   failed: "Não foi possível apagar.",
+};
+
+/** Mapeamento dos códigos tipados `DeleteReason` vindos do Rust (M0.1/M0.2).
+ * Nunca usar texto PT-PT vindo do backend: o núcleo devolve apenas o código. */
+export const DELETE_REASON_MESSAGES: Record<DeleteReason, string> = {
+  recycleFallbackNetworkVolume:
+    "Unidade de rede ou caminho de rede sem Reciclagem — eliminado permanentemente (fallback por item).",
+  recycleFallbackUnavailable:
+    "Não foi possível usar a Reciclagem — eliminado permanentemente por fallback explícito.",
+  recycleFallbackShellPermanent:
+    "Demasiado grande para a Reciclagem (removido permanentemente pelo Windows) — eliminado permanentemente.",
+  recycleBinItem: "Já estava na Reciclagem — eliminado permanentemente ao esvaziar.",
+  recycleAborted:
+    "Envio para a Reciclagem cancelado — o item foi mantido (não foi forçado apagamento permanente).",
+  registryBackupSaved:
+    "Chave de registo removida com cópia .reg guardada (o registo não usa a Reciclagem).",
+  registryBackupFailed:
+    "Não foi possível guardar a cópia do registo. A chave foi mantida.",
+  dockerPermanent: "Imagem Docker removida permanentemente pela CLI do Docker.",
+  elevationUacDeclined:
+    "Elevação recusada no aviso do UAC — este item não foi alterado.",
+  elevationTimedOut:
+    "Tempo esgotado à espera da execução como administrador — o estado deste item não foi confirmado.",
+  elevationLaunchFailed:
+    "Não foi possível iniciar a execução como administrador — este item não foi alterado.",
+  elevationWorkerFailed:
+    "A tarefa de administrador terminou sem resultado válido — analisa novamente antes de repetir.",
+  excludedByUser: "Excluído nas definições — nunca é removido.",
+  ancestorOfInstalledProgram:
+    "Pasta partilhada por outro programa instalado — nunca é apagada (guarda de ascendência).",
 };
 
 export const INVENTORY_ERROR_MESSAGES: Record<InventoryErrorCode, string> = {
@@ -34,6 +74,20 @@ export const PROGRAMS_MESSAGES = {
   noMatches: "Nenhum programa corresponde à pesquisa.",
   searchLabel: "Pesquisar por nome, editora ou versão",
   searchPlaceholder: "Pesquisar…",
+  searchPlaceholderFull: "Pesquisar programas…",
+  refreshTitle: "Atualizar programas",
+  refreshButton: "Atualizar",
+  findResidualsButton: "Procurar resíduos",
+  uninstallButton: "Desinstalar",
+  noUninstaller: "Este programa não tem desinstalador oficial registado.",
+  registryLoadError: "Não foi possível ler o registo. Atualiza a lista.",
+  sortColumns: {
+    name: "Nome",
+    publisher: "Editora",
+    version: "Versão",
+    sizeBytes: "Tamanho est.",
+    installDate: "Instalação",
+  },
   notAvailable: "não disponível",
   tableCaption: "Programas instalados neste computador",
   columns: {
@@ -47,6 +101,38 @@ export const PROGRAMS_MESSAGES = {
     `${total} ${total === 1 ? "programa instalado" : "programas instalados"}`,
   filteredSummary: (shown: number, total: number) =>
     `${shown} de ${total} programas correspondem à pesquisa`,
+  selectProgram: (name: string) => `Selecionar ${name} para desinstalação em lote`,
+  selectAllVisible: "Selecionar todos os programas visíveis",
+  selectedCount: (count: number) =>
+    `${count} ${count === 1 ? "selecionado" : "selecionados"}`,
+  batchUninstallButton: (count: number) =>
+    `Desinstalar selecionados (${count})`,
+  batchTitle: (count: number) =>
+    `Desinstalação em lote · ${count} ${count === 1 ? "programa" : "programas"}`,
+  batchRunning: (done: number, total: number, name: string) =>
+    `A desinstalar ${done + 1} de ${total}: ${name}`,
+  batchReportTitle: "Relatório da desinstalação em lote",
+  batchConfirmed: "Desinstalação confirmada.",
+  batchFailed: (reason: string) => `Não desinstalado — ${reason}`,
+  batchNoUninstaller:
+    "Sem desinstalador oficial registado — não desinstalado (podes tentar a limpeza forçada individual).",
+  batchSource: (count: number) =>
+    `Desinstalação em lote (${count} ${count === 1 ? "programa" : "programas"})`,
+  batchClose: "Fechar relatório",
+  batchCancelBlocked: "Aguarda o fim da fila de desinstalação.",
+  tracedButton: "Rastrear instalação…",
+  tracedFilterName: "Instaladores",
+  tracedRunning: "A rastrear a instalação… conclui o instalador na janela dele.",
+  tracedDone: (name: string, count: number) =>
+    `Instalação rastreada: «${name}» (${count} ${count === 1 ? "entrada" : "entradas"}). A próxima desinstalação usa este perfil.`,
+  tracedErrors: {
+    invalidPath: "Escolhe um instalador válido (.exe, .msi, .bat ou .cmd).",
+    spawnFailed: "Não foi possível iniciar o instalador escolhido.",
+    nonZeroExit: "O instalador terminou com erro — perfil não guardado.",
+    timeout: "Tempo esgotado à espera do instalador — perfil não guardado.",
+    io: "Não foi possível guardar o perfil de instalação rastreada.",
+  } as Record<string, string>,
+  dismissNotice: "Fechar aviso",
 };
 
 export const SCAN_ERROR_MESSAGES: Record<ScanErrorCode, string> = {
@@ -84,6 +170,14 @@ export const RESIDUAL_TYPE_LABELS: Record<ResidualType, string> = {
   programFiles86Folder: "Pasta em Program Files (x86)",
   localAppDataFolder: "Pasta em AppData\\Local",
   roamingAppDataFolder: "Pasta em AppData\\Roaming",
+  installLocationFolder: "Pasta de instalação",
+  publisherFolder: "Pasta do fabricante",
+  localAppDataProgramsFolder: "Pasta em AppData\\Local\\Programs",
+  programDataFolder: "Pasta em ProgramData",
+  localLowFolder: "Pasta em AppData\\LocalLow",
+  commonFilesFolder: "Pasta em Common Files",
+  startMenuShortcut: "Atalho no Menu Iniciar",
+  desktopShortcut: "Atalho no Ambiente de Trabalho",
   registryUninstallKey: "Chave de desinstalação",
 };
 
@@ -91,8 +185,29 @@ export const UNINSTALL_MESSAGES = {
   uninstallButton: "Desinstalar",
   confirmUninstallButton: "Confirmar desinstalação",
   cancelButton: "Cancelar",
+  closeButton: "Fechar",
   closePanelButton: "Fechar",
   uninstalling: "A executar o desinstalador oficial…",
+  findingResiduals: "A procurar resíduos…",
+  demoUninstallNote: "Demonstração: a desinstalação será simulada.",
+  realUninstallNote:
+    "O Cleanarator vai executar o desinstalador oficial e procurar resíduos após a remoção.",
+  silentUninstallWarning:
+    "A desinstalação é silenciosa e não pede nova confirmação.",
+  officialUnavailable: "O desinstalador não está disponível.",
+  registryUnconfirmed:
+    "Não foi possível confirmar a remoção no registo. Verifica o programa antes de continuar.",
+  uninstallStartError: "Não foi possível iniciar ou verificar a desinstalação.",
+  officialCategory: "Desinstalador oficial",
+  residualsScanError: "Não foi possível procurar resíduos.",
+  installedPreviewNote:
+    "Programa instalado. Os itens associados são apenas para consulta.",
+  uninstalledNote:
+    "Desinstalação concluída. Confirma que os resíduos não contêm dados importantes.",
+  reviewButton: "Rever seleção",
+  adminBadgeNote: "Requer administrador",
+  uninstallSource: (name: string) => `Desinstalação de ${name}`,
+  residualsContextTitle: (name: string) => `Resíduos de ${name}`,
   findResidualsButton: "Procurar resíduos",
   detectingResiduals: "A detetar resíduos…",
   noResiduals: "Nenhum resíduo detetado.",
@@ -108,6 +223,49 @@ export const UNINSTALL_MESSAGES = {
   reportTitle: "Relatório da remoção",
   reportSummary: (deleted: number, failed: number) =>
     `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${failed === 1 ? "falha" : "falhas"}`,
+  // M1/M2: identidade, fotografia/comparação, limpeza forçada e rastreada.
+  forcedConfirmButton: "Tirar fotografia e continuar",
+  forcedConfirmNote:
+    "Este programa não tem desinstalador oficial. Vamos tirar uma fotografia ao sistema, pedir-te para fechar o programa e comparar com uma segunda fotografia para propor resíduos. A remoção confirma apenas «resíduos limpos», não uma desinstalação oficial.",
+  snapshotBefore: "A tirar a primeira fotografia do sistema…",
+  snapshotAfter: "A tirar a segunda fotografia e a comparar…",
+  snapshotFailed: "Não foi possível tirar a fotografia do sistema.",
+  snapshotExpired:
+    "A fotografia inicial já não está disponível. Fecha e repete a operação.",
+  runningAppsTitle: "Executáveis em execução",
+  runningAppsNote:
+    "Estes executáveis estão a correr dentro da pasta de instalação. Fecha-os antes de continuar — o Cleanarator nunca fecha processos por ti.",
+  runningAppsRecheck: "Voltar a verificar",
+  runningAppsContinue: "Continuar mesmo assim",
+  forcedConfirmationTitle: "Confirmar limpeza forçada",
+  forcedConfirmationBody:
+    "Sem desinstalador oficial, o resultado será «resíduos limpos», não «desinstalação confirmada». Vamos tirar a segunda fotografia e propor os itens criados durante a operação.",
+  forcedConfirmationButton: "Tirar segunda fotografia",
+  forcedResultsNote:
+    "Sem desinstalador oficial: revê os resíduos detetados pela comparação. A remoção confirma apenas resíduos limpos — não é uma desinstalação confirmada.",
+  snapshotGroupProbably: "Provavelmente desta aplicação",
+  snapshotGroupRelated: "Relacionado — verifica antes de apagar",
+  snapshotManualBadge: "Remoção manual (administrador)",
+  snapshotFilteredNote: (count: number) =>
+    `${count} ${count === 1 ? "entrada ignorada" : "entradas ignoradas"} pelos filtros (ruído, tempo ou sem ligação ao programa).`,
+  snapshotSourceTraced: "Candidatos obtidos de um perfil de instalação rastreada.",
+  snapshotSourceSnapshot:
+    "Candidatos obtidos pela comparação de fotografias antes/depois.",
+  snapshotAdminBadge: "Requer administrador",
+  consultOnlyNote: "Só para consulta enquanto o programa está instalado.",
+  residualsSectionTitle: "Resíduos detetados",
+};
+
+export const SNAPSHOT_KIND_LABELS: Record<SnapshotEntryKind, string> = {
+  registryKey: "Chave de registo",
+  registryValue: "Valor de registo",
+  folder: "Pasta",
+  shortcut: "Atalho",
+};
+
+export const SNAPSHOT_GROUP_LABELS: Record<AnchorGroup, string> = {
+  probably: UNINSTALL_MESSAGES.snapshotGroupProbably,
+  related: UNINSTALL_MESSAGES.snapshotGroupRelated,
 };
 
 // Etapa 5: Limpeza do Sistema + diálogo de confirmação transversal (FR-05/06/07)
@@ -122,8 +280,10 @@ export const SYSTEM_CLEAN_CATEGORY_LABELS: Record<CleanCategoryId, string> = {
 
 export const SYSTEM_CLEAN_CATEGORY_HINTS: Record<CleanCategoryId, string> = {
   userTemp: "Ficheiros temporários da sessão do utilizador.",
-  systemTemp: "Ficheiros temporários do Windows (C:\\Windows\\Temp).",
-  windowsUpdateTemp: "Downloads já aplicados do Windows Update.",
+  systemTemp:
+    "Ficheiros temporários do Windows (C:\\Windows\\Temp) — exigem administrador.",
+  windowsUpdateTemp:
+    "Downloads já aplicados do Windows Update — exigem administrador.",
   browserCache: "Cache e Code Cache do Chrome, Edge, Brave e Firefox.",
   recycleBin: "Conteúdo da Reciclagem da unidade do sistema.",
 };
@@ -142,6 +302,8 @@ export const SYSTEM_CLEAN_MESSAGES = {
     "Analisa as categorias para veres quanto espaço podes recuperar. Nada é apagado sem a tua confirmação.",
   filesSummary: (files: number, size: string) =>
     `${files.toLocaleString("pt-PT")} ${files === 1 ? "ficheiro" : "ficheiros"} · ${size}`,
+  filesCount: (files: number) =>
+    `${files.toLocaleString("pt-PT")} ${files === 1 ? "ficheiro" : "ficheiros"}`,
   locationsLabel: "Localizações",
   selectAll: "Selecionar todos",
   selectCategory: (category: string) => `Selecionar todos em ${category}`,
@@ -153,6 +315,21 @@ export const SYSTEM_CLEAN_MESSAGES = {
   selectionSummary: (count: number, size: string) =>
     `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
   loadError: "Não foi possível analisar. Tenta novamente.",
+  adminBadge: "Requer administrador",
+  adminCategoryHint:
+    "Podes selecionar estes itens: a remoção pede uma única elevação UAC para todo o lote.",
+  irreversibleBadge: "Irreversível",
+  noItems: "Sem itens disponíveis.",
+  protectedCountNote: (count: number) => `${count} itens protegidos pelo Windows`,
+  incompleteScanNotice:
+    "A análise ficou incompleta. Podes rever os resultados das localizações analisadas.",
+  windowsStorageTitle: "Armazenamento do Windows",
+  windowsStorageBody:
+    "Podes também gerir temporários do Windows e atualizações nas definições de armazenamento do Windows. O Windows Update pode manter ficheiros em uso, que são reportados com motivo.",
+  windowsStorageDemoPath:
+    "Definições → Sistema → Armazenamento → Ficheiros temporários",
+  windowsStorageOpenButton: "Abrir Armazenamento do Windows ↗",
+  excludedBadge: "Excluído",
 };
 
 // Etapa 6: Vertente developer — caches de build (FR-08/09/10)
@@ -172,12 +349,24 @@ export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
   yarnCache: "Cache Yarn",
   dockerImage: "Imagem Docker órfã (dangling)",
   dockerVolume: "Volume Docker não utilizado",
+  goBuildCache: "Cache de compilação Go",
+  goModCache: "Módulos Go (GOMODCACHE)",
+  composerCache: "Cache Composer",
+  mavenRepository: "Repositório Maven (~/.m2)",
+  condaPackages: "Pacotes conda",
+  huggingFaceCache: "Modelos Hugging Face",
+  ollamaModels: "Modelos Ollama",
+  nugetPackages: "Pacotes NuGet",
+  playwrightBrowsers: "Browsers Playwright",
+  puppeteerCache: "Cache Puppeteer",
+  unityLibrary: "Library do Unity",
 };
 
 export const DEV_NOT_REMOVABLE_MESSAGES: Record<DevNotRemovableReason, string> = {
+  excluded: "Excluído nas definições — nunca é removido.",
   unverifiedTarget: "A pasta target não foi identificada como uma compilação do Cargo. Apenas para consulta.",
   manualConfirmation:
-    "Volume Docker: apagar pode perder dados — exige confirmação manual.",
+    "Remoção manual: apagar pode perder dados — exige confirmação manual.",
   protected: "Caminho protegido do Windows — nunca é apagado.",
 };
 
@@ -221,6 +410,95 @@ export const DEVELOPER_MESSAGES = {
   selectionSummary: (count: number, size: string) =>
     `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
   loadError: "Não foi possível analisar. Tenta novamente.",
+  analyzePrefix: (target: string) => `Analisar ${target}`,
+  modeLabels: {
+    tools: "Caches globais",
+    projects: "Projetos",
+    docker: "Docker",
+    wsl: "WSL / Docker",
+  } as const,
+  analyzingShort: "A analisar…",
+  measuringTitle: "A medir o espaço ocupado…",
+  projectsTitle: "Pastas de trabalho",
+  dockerEngineTitle: "Motor Docker local",
+  toolsTitle: "Pastas conhecidas do teu perfil",
+  projectsIntro:
+    "Procura target, node_modules, .next\\cache e __pycache__ nas pastas que escolheres, até oito níveis de profundidade.",
+  dockerIntro:
+    "A análise consulta a linha de comandos do Docker. Não precisas de escolher uma pasta.",
+  toolsIntro:
+    "A análise mede apenas as caches conhecidas, sem percorrer todo o disco. Não inclui as ferramentas instaladas pelo Cargo nem as credenciais.",
+  locationsSummaryLabel: "Ver localizações de análise",
+  cargoLocationsText:
+    "CARGO_HOME (por defeito %USERPROFILE%\\.cargo) → registry\\cache e registry\\src",
+  localAppDataLocationsText:
+    "%LOCALAPPDATA% → npm-cache\\_cacache, pnpm\\store, Yarn\\Cache, pip\\Cache e NuGet\\v3-cache",
+  gradleLocationText: "%USERPROFILE% → .gradle\\caches",
+  folderPickerError: "Não foi possível abrir o seletor de pastas.",
+  rootsAriaLabel: "Pastas escolhidas",
+  noneFoundAccessible:
+    "Não foram encontrados artefactos nas localizações acessíveis.",
+  reviewSelectionButton: "Rever seleção",
+  reviewContextTitle: (label: string) => `Developer · ${label}`,
+  spaceByLabel: (projects: boolean) =>
+    `Espaço por ${projects ? "projeto" : "ferramenta"}`,
+  estimatedNote:
+    "Tamanhos estimados. Fecha as ferramentas antes de limpar. Poderá ser necessário voltar a descarregar dependências ou recompilar.",
+  impactLabels: {
+    safe: "Reconstruível",
+    redownload: "Requer novo download",
+    manualOnly: "Remoção manual",
+  } as Record<CacheImpact, string>,
+  requiresCloseNote: "Fecha a ferramenta antes de limpar.",
+  adminBadge: "Requer administrador",
+  ageToday: "alterado hoje",
+  ageDays: (days: number) =>
+    `há ${days} ${days === 1 ? "dia" : "dias"}`,
+  ageMonths: (months: number) =>
+    `há ${months} ${months === 1 ? "mês" : "meses"}`,
+  ageYears: (years: number) =>
+    `há ${years} ${years === 1 ? "ano" : "anos"}`,
+  toolsLocationsExtraText:
+    "Também mede Go, Composer, Maven, conda, NuGet (pacotes), Playwright, Puppeteer, Hugging Face e Ollama (estes dois últimos só para consulta).",
+};
+
+// M3.1 — WSL2 e Docker Desktop (compactar vhdx, nunca apagar)
+
+export const VHDX_MESSAGES = {
+  title: "Discos virtuais WSL e Docker Desktop",
+  intro:
+    "Os ficheiros .vhdx guardam dados de distribuições WSL e do Docker Desktop. O Cleanarator nunca os apaga: só os compacta para recuperar espaço livre interno, sempre com confirmação e administrador.",
+  analyzeButton: "Procurar discos virtuais",
+  analyzing: "A procurar discos virtuais…",
+  noneFound:
+    "Não foram encontrados discos virtuais WSL ou Docker Desktop neste perfil.",
+  sizeLabel: (size: string) => `${size} ocupados`,
+  kindLabels: {
+    wsl: "WSL",
+    dockerDesktop: "Docker Desktop",
+  } as Record<VhdxKind, string>,
+  compactButton: "Compactar…",
+  confirmTitle: (label: string) => `Compactar «${label}»`,
+  confirmBody: (path: string) =>
+    `Vai ser pedido administrador (UAC). Passos: wsl --shutdown (se aplicável) e Optimize-VHD -Mode Full (quando o Hyper-V existe) ou diskpart (attach readonly → compact vdisk → detach). O ficheiro ${path} nunca é apagado — só compactado.`,
+  confirmAdminNote: "Requer administrador (um aviso UAC).",
+  demoNotice: "Demonstração: a compactação é simulada; nenhum ficheiro real é alterado.",
+  confirmButton: "Compactar (pedir administrador)",
+  cancelButton: "Cancelar",
+  closeButton: "Fechar",
+  running: "A compactar… aprova o aviso do administrador.",
+  done: (before: string, after: string, saved: string) =>
+    `Compactado: ${before} → ${after} (recuperados ${saved}).`,
+  failed: "A compactação não foi concluída — o disco ficou como estava.",
+  statusLabels: {
+    completed: "Concluído",
+    uacDeclined: "Elevação recusada no UAC.",
+    timedOut: "Tempo esgotado à espera da compactação.",
+    launchFailed: "Não foi possível iniciar a compactação como administrador.",
+    workerFailed: "A compactação terminou com erro.",
+    invalidDisk: "Disco virtual inválido ou já não existe.",
+  } as Record<CompactStatus, string>,
+  loadError: "Não foi possível procurar discos virtuais.",
 };
 
 // Etapa 7: Dashboard e relatório (FR-15)
@@ -278,6 +556,40 @@ export const DASHBOARD_MESSAGES = {
   itemsSummary: (count: number, size: string) =>
     `${count} ${count === 1 ? "item" : "itens"} · ${size}`,
   nothingInCategory: "Nada recuperável nesta categoria.",
+  eyebrow: "Espaço recuperável",
+  filesInCategories: (files: string, count: number, partial: boolean) =>
+    `${files} ficheiros em ${count} categorias${partial ? " · análise parcial" : ""}`,
+  analysisFailed: "A análise falhou. Tenta novamente.",
+  idleSummary: "Análise de temporários e caches do sistema",
+  reviewCleanup: "Rever limpeza",
+  analyzeNew: "Analisar novamente",
+  analyzeSystem: "Analisar sistema",
+  toolsTitle: "Ferramentas",
+  lastAnalysisAt: (time: string) => `Última análise: ${time}`,
+  programsManage: "Gerir programas",
+  programsCount: (count: number) => `${count} programas instalados`,
+  viewCategories: "Ver categorias",
+  tempAndCaches: "Temporários e caches",
+  toRecover: (size: string) => `${size} a recuperar`,
+  exploreDisk: "Explorar disco",
+  analyzingShort: "A analisar…",
+  freeSpace: (size: string) => `${size} livres`,
+  exploreFolders: "Explorar pastas",
+  exploreDiskAction: "Explorar disco",
+  cachesAndBuilds: "Caches e compilações",
+  analyzeCaches: "Analisar caches",
+  storageTitle: "Armazenamento",
+  usedLabel: "utilizado",
+  driveLabel: (root: string) => `Disco local (${root})`,
+  usedWord: "Utilizado",
+  freeWord: "Livre",
+  totalWord: "Total",
+  capacityUnavailable: "Capacidade indisponível.",
+  recentActivityTitle: "Atividade recente",
+  viewAll: "Ver tudo",
+  noSessionOperations: "Ainda não há operações nesta sessão.",
+  withFailures: "Com falhas",
+  completedShort: "Concluída",
 };
 
 export const REPORT_MESSAGES = {
@@ -294,11 +606,47 @@ export const REPORT_MESSAGES = {
   categoryColumns: {
     category: "Categoria",
     deleted: "Apagados",
+    recycled: "Na Reciclagem",
+    simulated: "Simulados",
     failed: "Falhas",
     freed: "Espaço libertado",
   },
+  detailsColumns: {
+    category: "Categoria",
+    item: "Item",
+    status: "Estado",
+    freed: "Libertado",
+  },
+  operationLabel: "Operação",
+  uninstallDone: "Desinstalação concluída",
+  uninstallNotConfirmed: "Desinstalação não confirmada",
+  uninstallNoFailures: "Sem falhas.",
+  recycled: (size: string) =>
+    `Movido para a Reciclagem: ${size} (o espaço só é libertado ao esvaziar)`,
+  simulated: (size: string) => `Simulado: ${size} — nada foi apagado nem alterado`,
+  simulatedSummary: (count: number) =>
+    `${count} ${count === 1 ? "item simulado" : "itens simulados"}`,
+  outcomeSummary: (deleted: number, recycled: number, simulated: number, failed: number) => {
+    const parts = [
+      `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"}`,
+    ];
+    if (recycled > 0)
+      parts.push(
+        `${recycled} ${recycled === 1 ? "movido para a Reciclagem" : "movidos para a Reciclagem"}`,
+      );
+    if (simulated > 0)
+      parts.push(
+        `${simulated} ${simulated === 1 ? "simulado" : "simulados"}`,
+      );
+    parts.push(`${failed} ${failed === 1 ? "falha" : "falhas"}`);
+    return parts.join(" · ");
+  },
+  storageError:
+    "Não foi possível atualizar o histórico guardado. Verifica o espaço disponível.",
+  exportCsvHeaders: ["Categoria", "Caminho", "Estado", "Bytes libertados", "Motivo"] as const,
+  exportFilename: "relatorio-cleanarator.csv",
   failuresTitle: "Falhas",
-  failuresNone: "Sem falhas — todos os itens confirmados foram apagados.",
+  failuresNone: "Sem falhas — todos os itens confirmados foram concluídos.",
   exportButton: "Exportar CSV…",
   exportDialogTitle: "Exportar relatório",
   exporting: "A exportar…",
@@ -310,19 +658,249 @@ export const REPORT_MESSAGES = {
 export const DELETE_DIALOG_MESSAGES = {
   defaultTitle: "Confirmar eliminação",
   summary: (count: number, size: string) =>
-    `${count} ${count === 1 ? "item" : "itens"} · ${size} a libertar`,
+    `${count} ${count === 1 ? "item" : "itens"} · ${size}`,
+  simulateSummarySuffix: "a simular (nada será alterado)",
+  recycleSummarySuffix: "a mover para a Reciclagem",
+  permanentSummarySuffix: "a eliminar permanentemente",
   nonDeletableTitle: "Não apagáveis",
   protectedReason: "Caminho protegido do Windows — nunca é apagado.",
+  excludedReason: "Excluído nas definições — nunca é removido.",
   cancelButton: "Cancelar",
   confirmButton: (count: number) => `Apagar ${count} ${count === 1 ? "item" : "itens"}`,
-  deleting: "A apagar…",
-  progressLabel: (done: number, total: number) => `A apagar item ${done} de ${total}`,
+  simulateButton: (count: number) => `Simular ${count} ${count === 1 ? "item" : "itens"}`,
+  recycleButton: (count: number) =>
+    `Mover ${count} ${count === 1 ? "item" : "itens"} para a Reciclagem`,
+  deleting: "A executar a operação…",
+  progressLabel: (done: number, total: number) => `Item ${done} de ${total}`,
   reportTitle: "Relatório da operação",
   reportFreed: (size: string) => `Espaço libertado: ${size}`,
   reportSummary: (deleted: number, failed: number) =>
     `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"} · ${failed} ${failed === 1 ? "não apagado" : "não apagados"}`,
-  reportFailedTitle: "Itens não apagáveis",
+  reportFailedTitle: "Itens não concluídos",
   reportByCategory: "Por categoria",
   reportOtherCategory: "Outros",
   closeButton: "Fechar",
+  demoNotice: "Demonstração: nenhum ficheiro real será alterado.",
+  registryBackupNote:
+    "Antes de remover cada chave de registo, guardamos uma cópia .reg em %LOCALAPPDATA%\\Cleanarator\\Registo. Sem cópia, a chave não é removida. As chaves não vão para a Reciclagem.",
+  registryRecycleNote:
+    "As chaves de registo não vão para a Reciclagem: são removidas permanentemente, sempre com cópia .reg (apenas validadas em modo Simular).",
+  adminBadge: "Requer administrador",
+  adminNote: (count: number) =>
+    `${count} ${count === 1 ? "item exige" : "itens exigem"} administrador. Serão executados num único lote com um só aviso do UAC.`,
+  simulateNote: "Simulação (dry run): valida a blocklist, lê e mede tudo sem apagar nem escrever nada em disco — nem no registo.",
+  recycleNotice:
+    "Por predefinição os ficheiros vão para a Reciclagem: o espaço só é libertado ao esvaziá-la. Se um volume não tiver lixeira ou a reciclagem falhar, esse item é eliminado permanentemente por fallback explícito, indicado com motivo no relatório.",
+  permanentConfirmLabel:
+    "Confirmo que quero eliminar estes itens de forma permanente (sem passar pela Reciclagem).",
+  modeLabel: "Modo de remoção",
+  modes: {
+    recycle: "Reciclagem",
+    simulate: "Simular",
+    permanent: "Permanente",
+  },
+  recycledBytesLabel: (size: string) => `Movido para a Reciclagem: ${size}`,
+  recycledSpaceNote:
+    "Reciclado não é espaço libertado: o disco só recupera este espaço quando esvaziares a Reciclagem.",
+  simulatedBytesLabel: (size: string) => `Total medido na simulação: ${size}`,
+  simulatedSpaceNote: "Simulação concluída: nenhum ficheiro, pasta ou chave foi alterado.",
+  reportSummaryMixed: (deleted: number, recycled: number, simulated: number, failed: number) => {
+    const parts = [
+      `${deleted} ${deleted === 1 ? "item apagado" : "itens apagados"}`,
+    ];
+    if (recycled > 0)
+      parts.push(`${recycled} ${recycled === 1 ? "reciclado" : "reciclados"}`);
+    if (simulated > 0)
+      parts.push(`${simulated} ${simulated === 1 ? "simulado" : "simulados"}`);
+    parts.push(`${failed} ${failed === 1 ? "não concluído" : "não concluídos"}`);
+    return parts.join(" · ");
+  },
+  itemReasonsTitle: "Motivos e destino dos itens",
+  fallbackBadge: "Destino/motivo",
+  uacDeclinedBanner:
+    "A elevação do UAC foi recusada: nenhum dos itens de administrador foi alterado.",
+};
+
+export const DISK_MESSAGES = {
+  analyzeDiskButton: (drive: string) => `Analisar disco ${drive}`,
+  chooseFolderButton: "Escolher pasta",
+  reviewCleanupButton: "Rever limpeza",
+  cancelButton: "Cancelar",
+  analyzingPath: (path: string) => `A analisar ${path}`,
+  idleIntro:
+    "Escolhe o disco do sistema ou uma pasta para criar o mapa de utilização. Marca as pastas ou ficheiros que queres limpar — nada é apagado sem confirmação.",
+  cleanSelectionSummary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
+  cleanSelectedButton: (count: number) =>
+    `Limpar selecionados (${count})…`,
+  cleanContextTitle: (path: string) => `Limpeza em ${path}`,
+  selectItem: (path: string) => `Selecionar ${path} para limpeza`,
+  selectVisible: "Selecionar todos os itens visíveis para limpeza",
+  skippedSummary: (skipped: number, omitted: number) =>
+    `${skipped} entradas inacessíveis ou ligações ignoradas · ${omitted} itens menores omitidos da lista.`,
+  filesCountSuffix: "ficheiros",
+  noVisibleItems: "Sem itens visíveis nesta pasta.",
+  showInExplorerButton: "Mostrar no Explorador",
+  scanError: "Não foi possível analisar esta pasta. Verifica as permissões.",
+  cancelError: "Não foi possível interromper a análise.",
+  openFolderError: "Não foi possível abrir o seletor de pastas.",
+  explorerOpenError: "Não foi possível abrir o Explorador.",
+  // M4.1/M4.3 — backend, cache e tipos de ficheiro
+  backendLabels: {
+    walk: "Varrimento por pastas",
+    mft: "Varrimento MFT (NTFS, administrador)",
+  } as Record<ScanBackend, string>,
+  cacheNote: (hits: number, misses: number) =>
+    hits > 0
+      ? `Cache incremental: ${hits} ${hits === 1 ? "pasta reutilizada" : "pastas reutilizadas"}, ${misses} ${misses === 1 ? "rescandida" : "rescandidas"}.`
+      : `Cache incremental: ${misses} ${misses === 1 ? "pasta analisada" : "pastas analisadas"}.`,
+  typesTitle: "Tipos de ficheiro",
+  typesIntro: "Agregação por extensão a partir do mesmo varrimento, sem varrer duas vezes.",
+  typesEmpty: "Sem ficheiros classificados nesta análise.",
+  typeLabels: {
+    video: "Vídeo",
+    image: "Imagens",
+    iso: "ISOs e discos virtuais",
+    archive: "Arquivos",
+    memoryDump: "Dumps de memória",
+    audio: "Áudio",
+    document: "Documentos",
+    code: "Código",
+    executable: "Executáveis e sistema",
+    other: "Outros",
+  } as Record<FileTypeCategory, string>,
+  typeFilesLabel: (count: number) =>
+    `${count} ${count === 1 ? "ficheiro" : "ficheiros"}`,
+  // M4.2 — comparar varrimentos
+  compareTitle: "Comparar varrimentos",
+  compareIntro:
+    "Compara dois resumos guardados do mesmo volume ou pasta para ver o que cresceu.",
+  compareEmpty:
+    "Ainda não há varrimentos guardados. Analisa um disco ou pasta primeiro.",
+  compareNeedTwo: "São precisos pelo menos dois varrimentos guardados.",
+  compareSelectFrom: "Varrimento anterior",
+  compareSelectTo: "Varrimento recente",
+  compareButton: "Comparar",
+  compareLoading: "A carregar varrimentos guardados…",
+  compareError: "Não foi possível comparar estes varrimentos.",
+  scanOptionLabel: (root: string, date: string, size: string) =>
+    `${root} · ${date} · ${size}`,
+  compareTotal: (delta: string) => `Variação total: ${delta}`,
+  compareFilesDelta: (delta: number) =>
+    `${delta > 0 ? "+" : delta < 0 ? "-" : ""}${Math.abs(delta).toLocaleString("pt-PT")} ${Math.abs(delta) === 1 ? "ficheiro" : "ficheiros"}`,
+  compareFoldersTitle: "Pastas que mudaram",
+  compareFilesTitle: "Ficheiros que cresceram",
+  compareNoChanges: "Sem diferenças entre os dois varrimentos.",
+  compareColumns: {
+    item: "Pasta ou ficheiro",
+    from: "Antes",
+    to: "Agora",
+    delta: "Variação",
+  },
+};
+
+export const TOOLFINDER_MESSAGES = {
+  buttonLabel: "Pesquisar ferramentas",
+  dialogLabel: "Mapa de ferramentas",
+  searchLabel: "Pesquisar menus e funções",
+  searchPlaceholder: "Pesquisar menus e funções…",
+  noResults: "Sem resultados. Experimenta «Cargo» ou «temporários».",
+  shortcutClose: "Fechar",
+  aliases: {
+    installed: "atualizar programas aplicações remover desinstalar resíduos registo",
+    projects: "build builds rust cargo node.js next.js python",
+    tools: "registry cache pacotes dependências go composer maven conda ollama huggingface wsl vhdx compactar",
+    map: "escolher pasta disco uso espaço cancelar análise tipos ficheiro comparar scans mft cache",
+    report: "exportar relatório csv recuperar registo",
+  },
+};
+
+export const SIDEBAR_MESSAGES = {
+  closeMenu: "Fechar menu",
+  navAriaLabel: "Navegação principal",
+  demoMode: "Modo de demonstração",
+  localApp: "Aplicação local",
+};
+
+export const APP_MESSAGES = {
+  menuLabel: "Menu",
+  darkTheme: "Tema escuro",
+  lightTheme: "Tema claro",
+  helpLabel: "Ajuda",
+  helpTitle: "Ajuda",
+  closeLabel: "Fechar",
+  demoTag: "Demo",
+  demoHelp:
+    "Modo de demonstração: dados fictícios. Nenhuma ação afeta o teu PC. Para usar dados reais, abre a aplicação para Windows.",
+  shortcutHelpBefore: "Usa ",
+  shortcutHelpAfter:
+    " para pesquisar todos os menus e funções. As opções sob o título mudam a vista da ferramenta.",
+  helpUninstallTitle: "Desinstalador",
+  helpUninstallBody:
+    " — seleciona um programa e segue o assistente oficial. Confirma que o programa foi removido antes de apagar resíduos.",
+  helpCleanupTitle: "Limpeza",
+  helpCleanupBody:
+    " — fecha as aplicações, revê as categorias e escolhe o modo de remoção: Reciclagem (predefinição), Simular ou Permanente (exige confirmação extra).",
+  helpDiskTitle: "Análise de disco",
+  helpDiskBody:
+    " — escolhe uma unidade ou pasta e abre os blocos do mapa para explorar o espaço ocupado. Marca pastas ou ficheiros para os limpar com confirmação (Reciclagem por predefinição); clicar no bloco abre a pasta.",
+  helpDeveloperTitle: "Developer",
+  helpDeveloperBody:
+    " — compara caches globais, projetos e imagens Docker. Exporta os relatórios no Histórico antes de fechar a aplicação.",
+  settingsLightTheme: "Tema claro",
+  settingsAutomaticScan: "Analisar temporários e caches ao iniciar",
+  settingsRememberHistory: "Guardar o histórico neste dispositivo",
+  settingsConfirmClearHistory:
+    "Apagar o histórico guardado? Os resultados atuais continuam disponíveis até fechares a aplicação.",
+  settingsDemoHistoryNote: "O histórico da demonstração é fictício e não fica guardado.",
+  settingsHistoryPrivacyNote:
+    "Por predefinição, o histórico só dura uma sessão. Se ativares esta opção, os últimos 20 relatórios, incluindo caminhos, podem ficar guardados localmente. Desativa-a para apagar os relatórios guardados.",
+  settingsRegistryNote:
+    "As cópias das chaves de registo são independentes do histórico. Encontram-se em %LOCALAPPDATA%\\Cleanarator\\Registo.",
+  settingsDefaultDeleteMode: "Modo de remoção por predefinição",
+  settingsDefaultDeleteModeHint:
+    "Podes mudar de modo sempre que abrires a janela de confirmação: Reciclagem é a predefinição segura.",
+};
+
+export const SETTINGS_MESSAGES = {
+  warningCorrupted:
+    "O ficheiro de definições estava corrompido. Guardámos uma cópia .bak e repusemos os valores predefinidos.",
+  warningUnknownSchema:
+    "O ficheiro de definições tem uma versão de esquema mais recente ou desconhecida. Guardámos uma cópia .bak e usámos os valores predefinidos.",
+  dismissWarning: "Fechar aviso",
+  saveError: "Não foi possível guardar as definições. Verifica as permissões e o espaço em disco.",
+  exclusionsTitle: "Exclusões de limpeza e resíduos",
+  exclusionsIntro:
+    "Caminhos ou chaves de registo nesta lista nunca são apagados pelo Cleanarator, mesmo que cheguem à lista confirmada. A proteção é aplicada no Rust, antes de qualquer remoção — não apenas nesta janela.",
+  exclusionsAddLabel: "Caminho absoluto ou chave de registo a excluir",
+  exclusionsPlaceholder: "C:\\Pasta\\Protegida ou HKCU\\Software\\Aplicação",
+  exclusionsAddButton: "Adicionar exclusão",
+  exclusionsRemoveLabel: (path: string) => `Remover exclusão ${path}`,
+  exclusionsRemoveButton: "Remover",
+  exclusionsEmpty:
+    "Ainda não há exclusões. A proteção base do Windows e os caminhos que já escolhes não são afetados.",
+  exclusionsInvalid:
+    "Indica um caminho absoluto válido (ex.: C:\\Pasta) ou uma subchave HKCU\\... / HKLM\\... — não uses caminhos relativos nem uma hive inteira.",
+  exclusionsDuplicate: "Este caminho ou chave já está na lista de exclusões.",
+  exclusionsEffectNote:
+    "Depois de guardares, os itens cobertos aparecem nas análises como não selecionáveis com o motivo «Excluído». Podes remover uma exclusão aqui a qualquer momento.",
+  settingsFileNote:
+    "As definições ficam guardadas em %APPDATA%\\Cleanarator\\settings.json.",
+};
+
+export const DIAGNOSTICS_MESSAGES = {
+  title: "Diagnóstico para suporte",
+  description:
+    "Exporta um ZIP com os registos de operações (contagens e motivos, sem caminhos pessoais nos logs nem cópias do registo), a versão do Cleanarator e a build do Windows. Útil para reportar uma falha na beta.",
+  logsNote:
+    "Os logs ficam em %LOCALAPPDATA%\\Cleanarator\\logs e são rodados a cada 30 dias. No modo Simular não é escrito nenhum log.",
+  exportButton: "Exportar diagnóstico…",
+  exporting: "A exportar diagnóstico…",
+  exported: (path: string) => `Diagnóstico exportado para ${path}.`,
+  demoExported:
+    "Demonstração: aqui seria guardado um ficheiro ZIP de diagnóstico com logs e versão/build.",
+  exportError:
+    "Não foi possível exportar o diagnóstico. Escolhe uma pasta válida com permissão de escrita.",
+  dialogTitle: "Guardar diagnóstico",
+  defaultFilename: "cleanarator-diagnostico.zip",
 };

@@ -2,7 +2,7 @@
 // têm uma análise separada, limitada a subpastas conhecidas do perfil.
 use crate::core::delete::blocklist::Blocklist;
 use crate::core::docker::DockerReport;
-use crate::core::scan::{ScanError, entry_size};
+use crate::core::scan::{ScanError, tree_stats};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -24,6 +24,31 @@ pub enum DevArtifactType {
     YarnCache,
     DockerImage,
     DockerVolume,
+    // M3.2: caches extra (tabela tipada `CACHE_LOCATIONS`).
+    GoBuildCache,
+    GoModCache,
+    ComposerCache,
+    MavenRepository,
+    CondaPackages,
+    HuggingFaceCache,
+    OllamaModels,
+    NugetPackages,
+    PlaywrightBrowsers,
+    PuppeteerCache,
+    UnityLibrary,
+}
+
+/// Impacto de limpar um artefacto (M3.2).
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum CacheImpact {
+    /// Reconstruível sem rede (recompila/regera localmente).
+    Safe,
+    /// Volta a ter de ser descarregado da rede.
+    Redownload,
+    /// Grande/caro de voltar a descarregar — nunca removido automaticamente
+    /// (ex.: modelos de IA).
+    ManualOnly,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,6 +59,8 @@ pub enum DevNotRemovableReason {
     UnverifiedTarget,
     /// A blocklist recusa (caminho protegido do Windows).
     Protected,
+    /// Excluído pelo utilizador nas definições (M0.3).
+    Excluded,
 }
 
 /// Como um artefacto pode ser removido. Itens não apagáveis nunca chegam ao
@@ -61,6 +88,14 @@ pub struct DevArtifact {
     /// true quando a blocklist recusa apagar este caminho (caminho protegido).
     pub protected: bool,
     pub removal: DevRemoval,
+    /// M3.2: impacto de limpar (Safe / Redownload / ManualOnly).
+    pub impact: CacheImpact,
+    /// M3.2: a ferramenta deve estar fechada antes de limpar.
+    pub requires_close: bool,
+    /// M3.3: última modificação (ms epoch) do conteúdo do artefacto.
+    pub last_modified_ms: Option<u64>,
+    /// M3.2: remoção exige administrador (tabela de caches).
+    pub requires_admin: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -94,45 +129,137 @@ pub fn global_caches(blocklist: &Blocklist) -> Result<Vec<DevRootReport>, ScanEr
     ))
 }
 
+/// Base de uma localização de cache (M3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    /// `CARGO_HOME` (injetável nos testes via `measure_caches`).
+    CargoHome,
+    Home,
+    LocalAppData,
+    /// Variável de ambiente, ou caminho relativo à home se ausente.
+    EnvOrHome(&'static str, &'static str),
+    /// Variável de ambiente, ou caminho relativo a `%LOCALAPPDATA%` se ausente.
+    EnvOrLocalAppData(&'static str, &'static str),
+}
+
+/// Tabela declarativa das caches globais conhecidas (M3.2). Acrescentar uma
+/// ferramenta nova é acrescentar uma linha — sem lógica nova por cache.
+#[derive(Clone, Copy, Debug)]
+pub struct CacheLocation {
+    /// Identificador estável da linha (documentação/testes/diagnóstico).
+    #[allow(dead_code)]
+    pub id: &'static str,
+    /// Nome da ferramenta (agrupamento na UI usa o tipo; aqui fica declarativo).
+    #[allow(dead_code)]
+    pub tool: &'static str,
+    pub base: Base,
+    pub rel: &'static str,
+    pub kind: DevArtifactType,
+    pub impact: CacheImpact,
+    pub requires_close: bool,
+    pub requires_admin: bool,
+}
+
+const fn cache(
+    id: &'static str,
+    tool: &'static str,
+    base: Base,
+    rel: &'static str,
+    kind: DevArtifactType,
+    impact: CacheImpact,
+    requires_close: bool,
+) -> CacheLocation {
+    CacheLocation {
+        id,
+        tool,
+        base,
+        rel,
+        kind,
+        impact,
+        requires_close,
+        requires_admin: false,
+    }
+}
+
+/// Caches globais do perfil do utilizador. Nunca inclui ferramentas,
+/// configuração nem credenciais (ex.: `bin`, `config.toml`, `credentials.toml`).
+pub const CACHE_LOCATIONS: &[CacheLocation] = &[
+    cache("cargo-archives", "Rust / Cargo", Base::CargoHome, "registry/cache", DevArtifactType::CargoArchives, CacheImpact::Redownload, false),
+    cache("cargo-sources", "Rust / Cargo", Base::CargoHome, "registry/src", DevArtifactType::CargoSources, CacheImpact::Redownload, false),
+    cache("npm-cache", "npm", Base::LocalAppData, "npm-cache/_cacache", DevArtifactType::NpmCache, CacheImpact::Redownload, false),
+    cache("pnpm-store", "pnpm", Base::LocalAppData, "pnpm/store", DevArtifactType::PnpmStore, CacheImpact::Redownload, false),
+    cache("yarn-cache", "Yarn", Base::LocalAppData, "Yarn/Cache", DevArtifactType::YarnCache, CacheImpact::Redownload, false),
+    cache("pip-cache", "Python / pip", Base::LocalAppData, "pip/Cache", DevArtifactType::PipCache, CacheImpact::Redownload, false),
+    cache("gradle-cache", "Java / Gradle", Base::Home, ".gradle/caches", DevArtifactType::GradleCache, CacheImpact::Redownload, false),
+    cache("nuget-http", ".NET / NuGet", Base::LocalAppData, "NuGet/v3-cache", DevArtifactType::NugetCache, CacheImpact::Redownload, false),
+    // M3.2 — novas ferramentas.
+    cache("go-build", "Go", Base::EnvOrLocalAppData("GOCACHE", "go-build"), "", DevArtifactType::GoBuildCache, CacheImpact::Safe, false),
+    cache("go-mod", "Go", Base::EnvOrHome("GOMODCACHE", "go/pkg/mod"), "", DevArtifactType::GoModCache, CacheImpact::Redownload, false),
+    cache("composer-cache", "PHP / Composer", Base::LocalAppData, "Composer/cache", DevArtifactType::ComposerCache, CacheImpact::Redownload, false),
+    cache("maven-repo", "Java / Maven", Base::Home, ".m2/repository", DevArtifactType::MavenRepository, CacheImpact::Redownload, false),
+    cache("conda-pkgs-miniconda", "conda", Base::Home, "miniconda3/pkgs", DevArtifactType::CondaPackages, CacheImpact::Redownload, false),
+    cache("conda-pkgs-anaconda", "conda", Base::Home, "anaconda3/pkgs", DevArtifactType::CondaPackages, CacheImpact::Redownload, false),
+    cache("conda-pkgs-miniforge", "conda", Base::Home, "miniforge3/pkgs", DevArtifactType::CondaPackages, CacheImpact::Redownload, false),
+    cache("hf-hub", "Hugging Face", Base::Home, ".cache/huggingface/hub", DevArtifactType::HuggingFaceCache, CacheImpact::ManualOnly, false),
+    cache("ollama-models", "Ollama", Base::EnvOrHome("OLLAMA_MODELS", ".ollama/models"), "", DevArtifactType::OllamaModels, CacheImpact::ManualOnly, true),
+    cache("nuget-packages", ".NET / NuGet", Base::EnvOrHome("NUGET_PACKAGES", ".nuget/packages"), "", DevArtifactType::NugetPackages, CacheImpact::Redownload, false),
+    cache("playwright-browsers", "Playwright", Base::LocalAppData, "ms-playwright", DevArtifactType::PlaywrightBrowsers, CacheImpact::Redownload, false),
+    cache("puppeteer-cache", "Puppeteer", Base::Home, ".cache/puppeteer", DevArtifactType::PuppeteerCache, CacheImpact::Redownload, false),
+];
+
+fn resolve_base(base: Base, home: &Path, local: &Path, cargo: &Path) -> Option<std::path::PathBuf> {
+    match base {
+        Base::CargoHome => Some(cargo.to_path_buf()),
+        Base::Home => Some(home.to_path_buf()),
+        Base::LocalAppData => Some(local.to_path_buf()),
+        Base::EnvOrHome(var, rel) => std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| Some(home.join(rel))),
+        Base::EnvOrLocalAppData(var, rel) => std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| Some(local.join(rel))),
+    }
+}
+
 fn measure_caches(
     home: &Path,
     local: &Path,
     cargo: &Path,
     blocklist: &Blocklist,
 ) -> Vec<DevRootReport> {
-    use DevArtifactType::*;
-    // Never include the package manager's home, tools, config or credentials.
-    let locations = [
-        (cargo, "registry/cache", CargoArchives),
-        (cargo, "registry/src", CargoSources),
-        (local, "npm-cache/_cacache", NpmCache),
-        (local, "pnpm/store", PnpmStore),
-        (local, "Yarn/Cache", YarnCache),
-        (local, "pip/Cache", PipCache),
-        (home, ".gradle/caches", GradleCache),
-        (local, "NuGet/v3-cache", NugetCache),
-    ];
-    locations
-        .into_iter()
-        .filter_map(|(base, suffix, kind)| {
-            if !base.is_absolute() || base.parent().is_none() {
-                return None;
-            }
-            let dir = base.join(suffix.replace('/', "\\"));
-            let path = dir.to_str()?.to_owned();
-            let mut report = DevRootReport {
-                path,
-                artifacts: vec![],
-                error: None,
-            };
-            match crate::core::scan::plain_metadata(&dir).and_then(|_| fs::read_dir(&dir)) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-                Err(e) => report.error = Some(map_io_error(&e)),
-                Ok(_) => report.artifacts.push(build_artifact(kind, &dir, blocklist)),
-            }
-            Some(report)
-        })
-        .collect()
+    let mut reports = Vec::new();
+    for location in CACHE_LOCATIONS {
+        let Some(base) = resolve_base(location.base, home, local, cargo) else {
+            continue;
+        };
+        if !base.is_absolute() || base.parent().is_none() {
+            continue;
+        }
+        let dir = if location.rel.is_empty() {
+            base
+        } else {
+            base.join(location.rel.replace('/', "\\"))
+        };
+        let Some(path) = dir.to_str().map(str::to_owned) else {
+            continue;
+        };
+        let mut report = DevRootReport {
+            path,
+            artifacts: vec![],
+            error: None,
+        };
+        match crate::core::scan::plain_metadata(&dir).and_then(|_| fs::read_dir(&dir)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => report.error = Some(map_io_error(&e)),
+            Ok(_) => report
+                .artifacts
+                .push(build_cache_artifact(location, &dir, blocklist)),
+        }
+        reports.push(report);
+    }
+    reports
 }
 
 /// Profundidade máxima de descida em cada raiz à procura de artefactos.
@@ -227,6 +354,7 @@ fn artifact_type(name: &str, child: &Path) -> Option<DevArtifactType> {
         "cache" if parent_dir_name(child).as_deref() == Some(".next") => {
             Some(DevArtifactType::NextCache)
         }
+        "library" if is_unity_like(child) => Some(DevArtifactType::UnityLibrary),
         "node_modules" => Some(DevArtifactType::NodeModules),
         NPM_CACHE_NAME => Some(DevArtifactType::NpmCache),
         PNPM_STORE_NAME => Some(DevArtifactType::PnpmStore),
@@ -244,6 +372,24 @@ fn parent_dir_name(child: &Path) -> Option<String> {
         .map(|name| name.to_string_lossy().to_lowercase())
 }
 
+/// Pasta `Library` só é considerada Unity quando o pai parece um projeto
+/// Unity (`Assets` ou `ProjectSettings`), evitando ruído de outras `Library`.
+fn is_unity_like(child: &Path) -> bool {
+    child
+        .parent()
+        .is_some_and(|parent| parent.join("Assets").is_dir() || parent.join("ProjectSettings").is_dir())
+}
+
+/// Impacto e `requires_close` por tipo de artefacto de projeto.
+fn project_meta(artifact_type: DevArtifactType) -> (CacheImpact, bool) {
+    use DevArtifactType::*;
+    match artifact_type {
+        RustTarget | NextCache | PythonBytecode => (CacheImpact::Safe, false),
+        UnityLibrary => (CacheImpact::Redownload, true),
+        _ => (CacheImpact::Redownload, false),
+    }
+}
+
 fn build_artifact(
     artifact_type: DevArtifactType,
     path: &Path,
@@ -254,30 +400,69 @@ fn build_artifact(
             .parent()
             .is_some_and(|p| p.join("Cargo.toml").is_file())
         && !path.join(".rustc_info.json").is_file();
+    let unknown_unity = artifact_type == DevArtifactType::UnityLibrary
+        && !path
+            .parent()
+            .is_some_and(|p| p.join("ProjectSettings").join("ProjectVersion.txt").is_file());
+    let (size_bytes, last_modified_ms) = tree_stats(path, true);
     let path = path.to_string_lossy().into_owned();
     let protected = blocklist.is_blocked(&path);
     let removal = if protected {
         DevRemoval::NotRemovable {
             reason: DevNotRemovableReason::Protected,
         }
-    } else if unknown_target {
+    } else if unknown_target || unknown_unity {
         DevRemoval::NotRemovable {
             reason: DevNotRemovableReason::UnverifiedTarget,
         }
     } else {
         DevRemoval::Filesystem
     };
+    let (impact, requires_close) = project_meta(artifact_type);
     DevArtifact {
         artifact_type,
-        size_bytes: entry_size(path_as_path(&path), true),
+        size_bytes,
         protected,
         path,
         removal,
+        impact,
+        requires_close,
+        last_modified_ms,
+        requires_admin: false,
     }
 }
 
-fn path_as_path(path: &str) -> &Path {
-    Path::new(path)
+/// Artefacto de cache global a partir da linha da tabela `CACHE_LOCATIONS`.
+fn build_cache_artifact(
+    location: &CacheLocation,
+    path: &Path,
+    blocklist: &Blocklist,
+) -> DevArtifact {
+    let (size_bytes, last_modified_ms) = tree_stats(path, true);
+    let path = path.to_string_lossy().into_owned();
+    let protected = blocklist.is_blocked(&path);
+    let removal = if protected {
+        DevRemoval::NotRemovable {
+            reason: DevNotRemovableReason::Protected,
+        }
+    } else if location.impact == CacheImpact::ManualOnly {
+        DevRemoval::NotRemovable {
+            reason: DevNotRemovableReason::ManualConfirmation,
+        }
+    } else {
+        DevRemoval::Filesystem
+    };
+    DevArtifact {
+        artifact_type: location.kind,
+        size_bytes,
+        protected,
+        path,
+        removal,
+        impact: location.impact,
+        requires_close: location.requires_close,
+        last_modified_ms,
+        requires_admin: location.requires_admin,
+    }
 }
 
 fn map_io_error(err: &std::io::Error) -> ScanError {
@@ -597,7 +782,9 @@ mod tests {
         let target = find(report, DevArtifactType::RustTarget);
         let results = delete_items(
             &[target.path.clone()],
+            crate::core::delete::DeleteMode::Permanent,
             &Blocklist::windows_default(),
+            &crate::core::settings::ExclusionList::default(),
             |_| {},
         );
         assert_eq!(results.len(), 1);
@@ -610,6 +797,107 @@ mod tests {
         assert!(Path::new(&find(report, DevArtifactType::PnpmStore).path).exists());
         assert!(Path::new(&find(report, DevArtifactType::YarnCache).path).exists());
 
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn extra_caches_follow_typed_table_with_impacts_and_manual_only() {
+        let base = tmp("extra-caches");
+        let home = base.join("home");
+        let local = base.join("local");
+        let cargo = base.join("cargo");
+        for (root, rel, bytes) in [
+            (&local, "go-build/aa", 11u64),
+            (&home, "go/pkg/mod/bb", 13),
+            (&local, "Composer/cache/cc", 17),
+            (&home, ".m2/repository/dd", 19),
+            (&home, "miniconda3/pkgs/ee", 23),
+            (&home, ".cache/huggingface/hub/ff", 29),
+            (&home, ".ollama/models/gg", 31),
+            (&home, ".nuget/packages/hh", 37),
+            (&local, "ms-playwright/ii", 41),
+            (&home, ".cache/puppeteer/jj", 43),
+        ] {
+            write_file(&root.join(rel), &vec![0u8; bytes as usize]);
+        }
+        // Credenciais/config nunca entram na tabela.
+        write_file(&home.join(".ollama/id_ed25519"), b"secret");
+
+        let reports = measure_caches(&home, &local, &cargo, &Blocklist::windows_default());
+        let items: Vec<DevArtifact> = reports.into_iter().flat_map(|r| r.artifacts).collect();
+        let kind = |k: DevArtifactType| items.iter().find(|a| a.artifact_type == k).cloned();
+        assert_eq!(kind(DevArtifactType::GoBuildCache).unwrap().size_bytes, 11);
+        assert_eq!(kind(DevArtifactType::GoModCache).unwrap().size_bytes, 13);
+        assert_eq!(kind(DevArtifactType::ComposerCache).unwrap().size_bytes, 17);
+        assert_eq!(kind(DevArtifactType::MavenRepository).unwrap().size_bytes, 19);
+        assert_eq!(kind(DevArtifactType::CondaPackages).unwrap().size_bytes, 23);
+        assert_eq!(kind(DevArtifactType::HuggingFaceCache).unwrap().size_bytes, 29);
+        assert_eq!(kind(DevArtifactType::OllamaModels).unwrap().size_bytes, 31);
+        assert_eq!(kind(DevArtifactType::NugetPackages).unwrap().size_bytes, 37);
+        assert_eq!(kind(DevArtifactType::PlaywrightBrowsers).unwrap().size_bytes, 41);
+        assert_eq!(kind(DevArtifactType::PuppeteerCache).unwrap().size_bytes, 43);
+
+        // Impactos: Go build é Safe; modelos de IA são ManualOnly → não apagáveis.
+        assert_eq!(kind(DevArtifactType::GoBuildCache).unwrap().impact, CacheImpact::Safe);
+        let hf = kind(DevArtifactType::HuggingFaceCache).unwrap();
+        assert_eq!(hf.impact, CacheImpact::ManualOnly);
+        assert_eq!(
+            hf.removal,
+            DevRemoval::NotRemovable {
+                reason: DevNotRemovableReason::ManualConfirmation
+            }
+        );
+        let ollama = kind(DevArtifactType::OllamaModels).unwrap();
+        assert!(ollama.requires_close, "Ollama deve ser fechado antes de limpar");
+        assert_eq!(ollama.impact, CacheImpact::ManualOnly);
+        // Nenhuma entrada pode ser a chave privada do Ollama.
+        assert!(items.iter().all(|a| !a.path.contains("id_ed25519")));
+        // Idade do artefacto preenchida (M3.3).
+        assert!(items.iter().all(|a| a.last_modified_ms.is_some()));
+        // Tabela declarativa tem ids únicos.
+        let mut ids: Vec<&str> = CACHE_LOCATIONS.iter().map(|c| c.id).collect();
+        let total = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "ids duplicados em CACHE_LOCATIONS");
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn unity_library_requires_project_guard() {
+        let base = tmp("unity");
+        // Projeto Unity válido: Assets + ProjectSettings/ProjectVersion.txt.
+        write_file(&base.join("game/Assets/scene"), b"x");
+        write_file(&base.join("game/ProjectSettings/ProjectVersion.txt"), b"m_EditorVersion: 6000.0");
+        write_file(&base.join("game/Library/cache"), b"123456");
+        // Pasta Library sem guarda: não é classificada como Unity.
+        write_file(&base.join("other/Library/file"), b"123");
+        let report = analyze_root(&as_path(&base), &Blocklist::windows_default());
+        let unity: Vec<&DevArtifact> = report
+            .artifacts
+            .iter()
+            .filter(|a| a.artifact_type == DevArtifactType::UnityLibrary)
+            .collect();
+        assert_eq!(unity.len(), 1);
+        assert_eq!(unity[0].size_bytes, 6);
+        assert_eq!(unity[0].removal, DevRemoval::Filesystem);
+        assert!(unity[0].requires_close);
+        // Sem ProjectVersion.txt o Library é UnverifiedTarget.
+        write_file(&base.join("game2/Assets/x"), b"x");
+        fs::create_dir_all(base.join("game2/ProjectSettings")).unwrap();
+        write_file(&base.join("game2/Library/cache"), b"1");
+        let report2 = analyze_root(&as_path(&base.join("game2")), &Blocklist::windows_default());
+        let lib = report2
+            .artifacts
+            .iter()
+            .find(|a| a.artifact_type == DevArtifactType::UnityLibrary)
+            .unwrap();
+        assert_eq!(
+            lib.removal,
+            DevRemoval::NotRemovable {
+                reason: DevNotRemovableReason::UnverifiedTarget
+            }
+        );
         fs::remove_dir_all(&base).ok();
     }
 }

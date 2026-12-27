@@ -1,8 +1,15 @@
-import { isDemo } from "../api";
+import { compactVhdx, isDemo, listVhdxDisks } from "../api";
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Screen } from "../components/Screen";
-import { FolderPlus, ScanSearch, ChevronRight, Archive, X } from "lucide-react";
+import {
+  FolderPlus,
+  ScanSearch,
+  ChevronRight,
+  Archive,
+  HardDrive,
+  X,
+} from "lucide-react";
 import { useCurrentView } from "../state/useCurrentView";
 import { useDeveloperAnalysis, type DevMode } from "../state/developer";
 import { useDeletionPlan, type PlanItem } from "../state/cleanup";
@@ -12,13 +19,16 @@ import {
   DEVELOPER_MESSAGES,
   DOCKER_UNAVAILABLE_MESSAGES,
   SCAN_ERROR_MESSAGES,
+  VHDX_MESSAGES,
 } from "../i18n/messages";
 import { formatSize } from "../lib/format";
 import type {
+  CompactRunResult,
   DevArtifact,
   DevArtifactType,
   DeveloperScanReport,
   DockerReport,
+  VhdxDisk,
 } from "../api";
 
 const toolNames: Record<DevArtifactType, string> = {
@@ -36,20 +46,31 @@ const toolNames: Record<DevArtifactType, string> = {
   nugetCache: ".NET / NuGet",
   dockerImage: "Docker",
   dockerVolume: "Docker",
+  goBuildCache: "Go",
+  goModCache: "Go",
+  composerCache: "PHP / Composer",
+  mavenRepository: "Java / Maven",
+  condaPackages: "Python / conda",
+  huggingFaceCache: "Hugging Face",
+  ollamaModels: "Ollama",
+  nugetPackages: ".NET / NuGet",
+  playwrightBrowsers: "Playwright",
+  puppeteerCache: "Puppeteer",
+  unityLibrary: "Unity",
 };
-const labels = {
-  tools: "Caches globais",
-  projects: "Projetos",
-  docker: "Docker",
-};
+const labels = DEVELOPER_MESSAGES.modeLabels;
 
 export function DeveloperScreen() {
   const section = useCurrentView((s) => s.section);
   const mode =
-    section === "projects" || section === "docker" ? section : "tools";
+    section === "wsl"
+      ? "wsl"
+      : section === "projects" || section === "docker"
+        ? section
+        : "tools";
   return (
     <Screen id="developer">
-      <Analysis key={mode} mode={mode} />
+      {mode === "wsl" ? <VhdxPanel /> : <Analysis key={mode} mode={mode} />}
     </Screen>
   );
 }
@@ -111,10 +132,12 @@ function Analysis({ mode }: { mode: DevMode }) {
         >
           <ScanSearch />
           {status === "analyzing"
-            ? "A analisar…"
+            ? DEVELOPER_MESSAGES.analyzingShort
             : report
-              ? "Analisar novamente"
-              : `Analisar ${mode === "docker" ? "Docker" : labels[mode].toLowerCase()}`}
+              ? DEVELOPER_MESSAGES.reanalyzeButton
+              : DEVELOPER_MESSAGES.analyzePrefix(
+                  mode === "docker" ? "Docker" : labels[mode].toLowerCase(),
+                )}
         </button>
         {status === "error" && (
           <p className="fail" role="alert">
@@ -123,12 +146,12 @@ function Analysis({ mode }: { mode: DevMode }) {
         )}
         {folderError && (
           <p className="fail" role="alert">
-            Não foi possível abrir o seletor de pastas.
+            {DEVELOPER_MESSAGES.folderPickerError}
           </p>
         )}
       </div>
       {projects && roots.length > 0 && (
-        <ul className="dev-roots" aria-label="Pastas escolhidas">
+        <ul className="dev-roots" aria-label={DEVELOPER_MESSAGES.rootsAriaLabel}>
           {roots.map((root) => (
             <li key={root}>
               <span className="path">{root}</span>
@@ -150,33 +173,28 @@ function Analysis({ mode }: { mode: DevMode }) {
           <div>
             <h3>
               {status === "analyzing"
-                ? "A medir o espaço ocupado…"
+                ? DEVELOPER_MESSAGES.measuringTitle
                 : projects
-                  ? "Pastas de trabalho"
+                  ? DEVELOPER_MESSAGES.projectsTitle
                   : mode === "docker"
-                    ? "Motor Docker local"
-                    : "Pastas conhecidas do teu perfil"}
+                    ? DEVELOPER_MESSAGES.dockerEngineTitle
+                    : DEVELOPER_MESSAGES.toolsTitle}
             </h3>
             <p className="dim">
               {projects
-                ? "Procura target, node_modules, .next\\cache e __pycache__ nas pastas que escolheres, até oito níveis de profundidade."
+                ? DEVELOPER_MESSAGES.projectsIntro
                 : mode === "docker"
-                  ? "A análise consulta a linha de comandos do Docker. Não precisas de escolher uma pasta."
-                  : "A análise mede apenas as caches conhecidas, sem percorrer todo o disco. Não inclui as ferramentas instaladas pelo Cargo nem as credenciais."}
+                  ? DEVELOPER_MESSAGES.dockerIntro
+                  : DEVELOPER_MESSAGES.toolsIntro}
             </p>
             {mode === "tools" && (
               <details>
-                <summary>Ver localizações de análise</summary>
+                <summary>{DEVELOPER_MESSAGES.locationsSummaryLabel}</summary>
                 <ul className="path">
-                  <li>
-                    CARGO_HOME (por defeito %USERPROFILE%\.cargo) →
-                    registry\cache e registry\src
-                  </li>
-                  <li>
-                    %LOCALAPPDATA% → npm-cache\_cacache, pnpm\store, Yarn\Cache,
-                    pip\Cache e NuGet\v3-cache
-                  </li>
-                  <li>%USERPROFILE% → .gradle\caches</li>
+                  <li>{DEVELOPER_MESSAGES.cargoLocationsText}</li>
+                  <li>{DEVELOPER_MESSAGES.localAppDataLocationsText}</li>
+                  <li>{DEVELOPER_MESSAGES.gradleLocationText}</li>
+                  <li>{DEVELOPER_MESSAGES.toolsLocationsExtraText}</li>
                 </ul>
               </details>
             )}
@@ -197,7 +215,7 @@ function Analysis({ mode }: { mode: DevMode }) {
             <DockerCard docker={report.docker} />
           ) : !artifacts.length ? (
             <p className="panel dim">
-              Não foram encontrados artefactos nas localizações acessíveis.
+              {DEVELOPER_MESSAGES.noneFoundAccessible}
             </p>
           ) : (
             <Ranking artifacts={artifacts} projects={projects} />
@@ -213,9 +231,11 @@ function Analysis({ mode }: { mode: DevMode }) {
               <button
                 className="btn primary"
                 disabled={!selected.length || busy}
-                onClick={() => openDialog(`Developer · ${labels[mode]}`)}
+                onClick={() =>
+                  openDialog(DEVELOPER_MESSAGES.reviewContextTitle(labels[mode]))
+                }
               >
-                Rever seleção
+                {DEVELOPER_MESSAGES.reviewSelectionButton}
               </button>
             </div>
           )}
@@ -283,12 +303,11 @@ function Ranking({
   return (
     <section className="panel ranking">
       <header className="between">
-        <h3>Espaço por {projects ? "projeto" : "ferramenta"}</h3>
+        <h3>{DEVELOPER_MESSAGES.spaceByLabel(projects)}</h3>
         <strong>{formatSize(total)}</strong>
       </header>
       <p className="dim">
-        Tamanhos estimados. Fecha as ferramentas antes de limpar. Poderá ser
-        necessário voltar a descarregar dependências ou recompilar.
+        {DEVELOPER_MESSAGES.estimatedNote}
       </p>
       {groups.map(({ name, items, bytes }, i) => (
         <details key={name} open={i === 0}>
@@ -313,8 +332,6 @@ function Ranking({
   );
 }
 
-/** Cartão Docker: disponível → imagens dangling + volumes não utilizados;
- * indisponível → motivo, sem falhar a operação inteira. */
 function DockerCard({ docker }: { docker: DockerReport }) {
   return (
     <section className="panel clean-card dev-card">
@@ -364,8 +381,38 @@ function DockerCard({ docker }: { docker: DockerReport }) {
   );
 }
 
-/** Linha de artefacto: tipo, caminho e espaço (FR-09) com seleção explícita
- * por artefacto (FR-10). Não apagáveis mostram o motivo — nunca só cor. */
+function artifactAge(lastModifiedMs: number | null): string | null {
+  if (lastModifiedMs === null) return null;
+  const days = Math.floor((Date.now() - lastModifiedMs) / 86_400_000);
+  if (days <= 0) return DEVELOPER_MESSAGES.ageToday;
+  if (days < 30) return DEVELOPER_MESSAGES.ageDays(days);
+  const months = Math.floor(days / 30);
+  if (months < 12) return DEVELOPER_MESSAGES.ageMonths(months);
+  return DEVELOPER_MESSAGES.ageYears(Math.floor(days / 365));
+}
+
+function ArtifactMeta({ artifact }: { artifact: DevArtifact }) {
+  const age = artifactAge(artifact.lastModifiedMs);
+  return (
+    <span className="dev-meta">
+      <span className="dev-chip">
+        {DEVELOPER_MESSAGES.impactLabels[artifact.impact]}
+      </span>
+      {age && <span className="dev-chip neutral">{age}</span>}
+      {artifact.requiresClose && (
+        <span className="dev-chip neutral">
+          {DEVELOPER_MESSAGES.requiresCloseNote}
+        </span>
+      )}
+      {artifact.requiresAdmin && (
+        <span className="dev-chip neutral">
+          {DEVELOPER_MESSAGES.adminBadge}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function ArtifactRow({ artifact }: { artifact: DevArtifact }) {
   const toggleItem = useDeletionPlan((state) => state.toggleItem);
   const checked = useDeletionPlan((state) => state.checked.has(artifact.path));
@@ -386,14 +433,16 @@ function ArtifactRow({ artifact }: { artifact: DevArtifact }) {
             aria-label={`${label} — ${artifact.path}`}
           />
           <span className="dev-type">{label}</span>
-          <span className="path">{artifact.path}</span>
           <span className="dim dev-size">{formatSize(artifact.sizeBytes)}</span>
+          <span className="path">{artifact.path}</span>
+          <ArtifactMeta artifact={artifact} />
         </label>
       ) : (
         <div className="dev-nondeletable-line">
           <span className="dev-type">{label}</span>
-          <span className="path">{artifact.path}</span>
           <span className="dim dev-size">{formatSize(artifact.sizeBytes)}</span>
+          <span className="path">{artifact.path}</span>
+          <ArtifactMeta artifact={artifact} />
           <span className="dim dev-reason">
             —{" "}
             {artifact.removal.code === "notRemovable"
@@ -403,5 +452,172 @@ function ArtifactRow({ artifact }: { artifact: DevArtifact }) {
         </div>
       )}
     </li>
+  );
+}
+
+// M3.1 — discos virtuais WSL2 / Docker Desktop: só compactar, nunca apagar.
+function VhdxPanel() {
+  const [disks, setDisks] = useState<VhdxDisk[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmDisk, setConfirmDisk] = useState<VhdxDisk | null>(null);
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<CompactRunResult | null>(null);
+
+  async function refresh() {
+    setLoading(true);
+    setError("");
+    try {
+      setDisks(await listVhdxDisks());
+    } catch {
+      setError(VHDX_MESSAGES.loadError);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  async function runCompact() {
+    if (!confirmDisk) return;
+    setRunning(true);
+    setError("");
+    try {
+      const outcome = await compactVhdx(confirmDisk);
+      setResult(outcome);
+      setConfirmDisk(null);
+      if (outcome.status === "completed") await refresh();
+    } catch {
+      setError(VHDX_MESSAGES.failed);
+      setConfirmDisk(null);
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="clean-toolbar">
+        <button
+          className="btn primary"
+          disabled={loading || running}
+          onClick={() => void refresh()}
+        >
+          <ScanSearch />
+          {loading ? VHDX_MESSAGES.analyzing : VHDX_MESSAGES.analyzeButton}
+        </button>
+        {error && (
+          <p className="fail" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+      {!disks && !loading && (
+        <div className="panel dev-intro" role="status">
+          <HardDrive />
+          <div>
+            <h3>{VHDX_MESSAGES.title}</h3>
+            <p className="dim">{VHDX_MESSAGES.intro}</p>
+          </div>
+        </div>
+      )}
+      {disks && !disks.length && (
+        <p className="panel dim">{VHDX_MESSAGES.noneFound}</p>
+      )}
+      {disks && !!disks.length && (
+        <section className="panel ranking vhdx-panel">
+          <header className="between">
+            <h3>{VHDX_MESSAGES.title}</h3>
+            <strong>{formatSize(disks.reduce((s, d) => s + d.sizeBytes, 0))}</strong>
+          </header>
+          <p className="dim">{VHDX_MESSAGES.intro}</p>
+          <ul className="vhdx-list">
+            {disks.map((disk) => (
+              <li className="vhdx-disk" key={disk.id}>
+                <HardDrive />
+                <div className="vhdx-info">
+                  <strong>
+                    {disk.label}{" "}
+                    <span className="dev-chip neutral">
+                      {VHDX_MESSAGES.kindLabels[disk.kind]}
+                    </span>
+                  </strong>
+                  <span className="path">{disk.path}</span>
+                </div>
+                <span className="vhdx-size">
+                  {VHDX_MESSAGES.sizeLabel(formatSize(disk.sizeBytes))}
+                </span>
+                <button
+                  className="btn"
+                  disabled={loading || running}
+                  onClick={() => {
+                    setResult(null);
+                    setConfirmDisk(disk);
+                  }}
+                >
+                  {VHDX_MESSAGES.compactButton}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {result && (
+        <div
+          className={`panel ${result.status === "completed" ? "vhdx-done" : "fail"}`}
+          role="status"
+        >
+          {result.status === "completed"
+            ? VHDX_MESSAGES.done(
+                formatSize(result.beforeBytes),
+                formatSize(result.afterBytes),
+                formatSize(result.savedBytes),
+              )
+            : VHDX_MESSAGES.statusLabels[result.status]}
+        </div>
+      )}
+      {confirmDisk && (
+        <div
+          className="dialog-backdrop"
+          onClick={() => !running && setConfirmDisk(null)}
+        >
+          <div
+            className="dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={VHDX_MESSAGES.confirmTitle(confirmDisk.label)}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3>{VHDX_MESSAGES.confirmTitle(confirmDisk.label)}</h3>
+            <p className="path">{confirmDisk.path}</p>
+            <p>{VHDX_MESSAGES.confirmBody(confirmDisk.path)}</p>
+            <p className="dim">{VHDX_MESSAGES.confirmAdminNote}</p>
+            {isDemo && <p className="dim">{VHDX_MESSAGES.demoNotice}</p>}
+            {running ? (
+              <p role="status" className="dialog-progress">
+                {VHDX_MESSAGES.running}
+              </p>
+            ) : (
+              <div className="dialog-buttons">
+                <button
+                  className="btn"
+                  onClick={() => setConfirmDisk(null)}
+                >
+                  {VHDX_MESSAGES.cancelButton}
+                </button>
+                <button
+                  className="btn primary"
+                  onClick={() => void runCompact()}
+                >
+                  {VHDX_MESSAGES.confirmButton}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

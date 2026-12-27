@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useSettings } from "./settings";
 import {
   analyzeDeveloperCaches,
   analyzeGlobalCaches,
@@ -17,6 +18,7 @@ interface DeveloperAnalysisState {
   addRoots: (paths: string[]) => void;
   removeRoot: (path: string) => void;
   analyze: (mode: DevMode) => Promise<void>;
+  applyPersistedRoots: (roots: string[]) => void;
 }
 const idle: Analysis = { status: "idle", report: null };
 const normalized = (path: string) =>
@@ -32,6 +34,8 @@ export const useDeveloperAnalysis = create<DeveloperAnalysisState>()((
   function changeRoots(roots: string[]) {
     if (get().scans.projects.status === "analyzing") return;
     set((s) => ({ roots, scans: { ...s.scans, projects: idle } }));
+    // M0.3: pastas Developer memorizadas em settings.json.
+    void useSettings.getState().save({ developerRoots: roots });
   }
   return {
     roots: [],
@@ -53,6 +57,8 @@ export const useDeveloperAnalysis = create<DeveloperAnalysisState>()((
     },
     removeRoot: (path) =>
       changeRoots(get().roots.filter((root) => root !== path)),
+    applyPersistedRoots: (roots) =>
+      set((s) => ({ roots: [...roots], scans: { ...s.scans, projects: idle } })),
     async analyze(mode) {
       const { roots, scans } = get();
       if (

@@ -42,7 +42,8 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
 
 - Folder map:
   - `src/screens/` — one component per view (dashboard, programas, sistema,
-    developer, relatorio); registered in `src/App.tsx` `SCREENS` map
+    disco, developer, relatorio, settings); registered in `src/App.tsx`
+    `screens` map
   - `src/components/` — shared presentational components (`Sidebar`, `Screen`,
     `DeleteDialog` — cross-screen confirmation dialog, single instance)
   - `src/state/` — zustand stores: `navigation.ts` (`VIEWS` and `GROUPS` feed Sidebar, Screen and ToolFinder),
@@ -54,9 +55,12 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   - `src/i18n/messages.ts` — all UI text in PT-PT, keyed by type; Rust error
     codes are mapped to Portuguese text here — raw system strings never hit the UI
   - `src-tauri/src/commands/` — thin command layer: validate args, call core,
-    return typed errors, emit progress events
-  - `src-tauri/src/core/` — domain logic (scan, system_clean, developer, docker,
-    inventory, uninstall, delete + blocklist); registered in `src-tauri/src/lib.rs`
+    return typed errors, emit progress events (`elevation.rs` handles grouped
+    elevated delete batches and `get_action_capabilities`)
+  - `src-tauri/src/core/` — domain logic (scan, disk, mft, scans, system_clean,
+    developer, docker, vhdx, inventory, uninstall, delete + blocklist + recycle,
+    elevation, residuals, settings, diagnostics, atomic_write, install_guard,
+    snapshot, trace, processes, icons); registered in `src-tauri/src/lib.rs`
   - `src-tauri/capabilities/default.json` — Tauri capability set (main window)
 - Naming: TS files camelCase, React components PascalCase, stores `use<Name>`;
   Rust modules and commands snake_case.
@@ -71,6 +75,95 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   state → api → commands` on the frontend. No shortcuts that pollute layering.
 - Product rule D-04 (from README): nothing is deleted without explicit
   confirmation; validation and deletion live in Rust, never in the UI.
+- Removal modes & elevation (M0.1/M0.2):
+  - `DeleteMode { Recycle, Permanent, Simulate }` flows through `delete_items`,
+    `delete_registry_residuals` and `delete_docker_images`. Default in UI is
+    `recycle`; `permanent` requires extra UI confirmation; `simulate` never
+    writes to disk/registry and never launches elevated jobs.
+- Uninstaller identity, snapshot & trace (M1/M2):
+  - `inventory.rs` normalizes `InstallLocation`/`DisplayIcon` (quotes, `%VAR%`,
+    `,0` suffix) into `InstalledProgram.install_location`/`display_icon`.
+  - `residuals.rs` detects extra roots (LocalAppData\Programs, ProgramData,
+    LocalLow, Common Files, Start Menu, Desktop `.lnk`), `InstallLocationFolder`
+    (consult-only while installed: `Residual.removable == false`) and
+    `PublisherFolder` (generic publishers skipped). `RegistryTarget::{Key, Value}`
+    is the typed allowlisted registry target: leaf of Uninstall roots,
+    `Run`/`RunOnce` values (backup `.reg` mandatory) or
+    `HKLM\SYSTEM\CurrentControlSet\Services\<token>` (manual/admin).
+    `ElevatedJob.registry_targets` carries them to the elevated worker.
+  - `install_guard.rs`: never delete a folder equal to or an ancestor of another
+    installed program's `InstallLocation` (checked in detection, `delete_items`
+    command and elevated worker → `DeleteReason::AncestorOfInstalledProgram`).
+  - `snapshot.rs`: injectable `SnapshotScope`; snapshots persisted atomically in
+    `%LOCALAPPDATA%\Cleanarator\Snapshots` (10 files / 30 days). Diff filters in
+    series: noise (`is_noise_entry`), time window (`DiffFilter`), mandatory
+    anchor (`anchor_level` → `Probably`/`Related`). `Run`/`RunOnce` are explicit
+    roots and exempt from the `Microsoft\Windows\*` noise rule.
+  - `trace.rs`: traced-install profiles in `%LOCALAPPDATA%\Cleanarator\Traces`
+    (10 / 30 days); `complete_uninstall_analysis` prefers a traced profile over
+    guessing (`source: "traced"`).
+  - `processes.rs`: ToolHelp listing only — **never kills processes**. UI shows
+    running executables under `InstallLocation` and asks the user to close them.
+    Without an official uninstaller the UI says "resíduos limpos", never
+    "desinstalação confirmada".
+  - `icons.rs`: `SHGetFileInfoW` → PNG (pure-Rust STORE deflate + base64) cached
+    in `%LOCALAPPDATA%\Cleanarator\Icons`; missing icon falls back to name initial.
+  - `ProgramsScreen.tsx` orchestrates: confirm → snapshot → official uninstall →
+    running apps check → (forced confirm) → second snapshot/diff → results →
+    shared `DeleteDialog`. It also owns multi-select batch queue/report and the
+    "Rastrear instalação…" action.
+  - Recycling uses COM `IFileOperation` with `FOF_ALLOWUNDO` + `FOFX_EARLYFAILURE`
+    on a dedicated STA thread (`core/delete/recycle.rs`); crate `windows` 0.62
+    (already in Cargo.lock via Tauri). `Recycled` has `freed_bytes = 0`.
+  - Item outcomes carry typed `reason: DeleteReason` codes mapped in
+    `src/i18n/messages.ts` (`DELETE_REASON_MESSAGES`) — never PT-PT strings from
+    Rust (`detail` is only for `.reg` paths or CLI stderr).
+  - Elevation (`core/elevation.rs`) relaunches own exe via `ShellExecuteExW`
+    (`runas`) with `--elevated-job <job.json>`; `main.rs` intercepts that flag
+    BEFORE Tauri/WebView for headless execution. Jobs/results use atomic rename
+    in `%LOCALAPPDATA%\Cleanarator\Jobs`; timeout never kills the worker.
+    Never put `requireAdministrator` manifest on the app.
+- Settings, exclusions & diagnostics (M0.3/M0.5):
+  - Settings live in `%APPDATA%\Cleanarator\settings.json` (`schema_version = 1`,
+    atomic write via `core/atomic_write.rs`); corrupted/future-schema files are
+    renamed to a non-overwritten `.bak` and replaced by defaults. Frontend store
+    `src/state/settings.ts` owns persistence and one-time `localStorage`
+    migration; other stores persist via `useSettings.getState().save(...)` and
+    must not write these keys to `localStorage` (avoids import cycles:
+    `settings.ts` never imports other stores).
+  - Exclusions (`ExclusionList` in `core/settings.rs`) are enforced in Rust on
+    every deletion command and inside the elevated worker (union job ∪ disk) —
+    never only in UI. Excluded items return `Protected` + `ExcludedByUser`.
+  - Diagnostics logs (`%LOCALAPPDATA%\Cleanarator\logs\<YYYY-MM>.jsonl`, append-only,
+    30-day rotation) record typed counts/reasons only (no personal paths) and are
+    NEVER written in `Simulate` (zero disk writes in simulation). Diagnostic ZIP
+    uses pure-Rust STORE writer (no new crates).
+- Developer VHDX compaction & cache table (M3.1/M3.2/M3.3):
+  - `core/vhdx.rs` discovers `ext4.vhdx` under `%LOCALAPPDATA%\Packages\*\LocalState\`
+    and Docker Desktop VHDX paths; **never deletes a `.vhdx`**, only compacts via
+    `wsl --shutdown` + `Optimize-VHD -Mode Full` (Hyper-V) or `diskpart`
+    (`attach vdisk readonly` → `compact vdisk` → `detach vdisk`). Atomic job/result
+    files; `--compact-vhdx <job.json>` headless worker dispatched in `main.rs`
+    BEFORE Tauri/WebView via `elevation::launch_elevated_args`.
+  - `core/developer.rs`: typed `CACHE_LOCATIONS: &[CacheLocation]` with `Base`,
+    `CacheImpact { Safe, Redownload, ManualOnly }`, `requires_close`,
+    `requires_admin`. `ManualOnly` artifacts are `DevRemoval::NotRemovable` and
+    never auto-removable; Unity `Library` guarded by
+    `ProjectSettings/ProjectVersion.txt`. `DevArtifact.last_modified_ms` comes
+    from `scan::tree_stats` (project age shown in UI).
+- Fast disk scan, NTFS MFT, comparison & file types (M4.1/M4.2/M4.3):
+  - `core/disk.rs`: parallel top-level subtree walk (`std::thread::scope`),
+    incremental cache in `%LOCALAPPDATA%\Cleanarator\Scans\Cache` keyed by
+    directory mtime + direct entry signature (fresh `plain_metadata` to avoid
+    stale Windows directory mtime), `DiskReport { backend, cache_hits,
+    cache_misses, by_type }`, `FileTypeCategory` aggregation in the same pass.
+  - `core/mft.rs`: reads raw `\\.\C:` when root is a volume root and access is
+    granted; parses NTFS boot sector, `$MFT` runlist, FILE records with fixups,
+    `$STANDARD_INFORMATION`/`$FILE_NAME`/`$DATA`, rebuilds FRN→parent tree and
+    recursive folder totals. Returns `Ok(None)` → automatic fallback to walk.
+  - `core/scans.rs`: `ScanSummary` persisted in `%LOCALAPPDATA%\Cleanarator\Scans`
+    (20 files / 90 days); `list_disk_scans` and `compare_disk_scans` produce
+    `DiskComparison` (`FolderDelta`, `FileDelta`) of what grew between two scans.
 
 ## Autonomous Execution Rules (CRITICAL)
 
@@ -111,4 +204,8 @@ with frozen lockfiles: `npm ci` + `cargo fetch`). It is idempotent.
   Refresh `docs/screenshots/` from the browser demo only, never from a real user profile.
 - No ESLint/Prettier and no frontend test runner configured yet — verification
   is `tsc --noEmit` + `npm run build` + `cargo test`. Don't add tooling unless
-  the task asks.
+  the task asks. `cargo test` runs natively on Windows (and in Wine on CI/Linux).
+  Note: the test `synthetic_registry_key_is_detected_and_deletable` shells out
+  to `reg.exe` (invariant 3); in environments with `reg.exe` on a Program
+  Blacklist it fails until unblocked in the tool's Security Center settings —
+  never work around that policy in code.

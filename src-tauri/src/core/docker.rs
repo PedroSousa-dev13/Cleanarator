@@ -7,8 +7,10 @@
 // manual". Imagens dangling só são removidas via `docker rmi` quando
 // selecionadas e confirmadas no diálogo; o resto é deteção + medição.
 
-use crate::core::delete::{DeleteItemResult, DeleteStatus};
-use crate::core::developer::{DevArtifact, DevArtifactType, DevNotRemovableReason, DevRemoval};
+use crate::core::delete::{
+    DeleteItemResult, DeleteMode, DeleteReason, DeleteStatus, make_result,
+};
+use crate::core::developer::{CacheImpact, DevArtifact, DevArtifactType, DevNotRemovableReason, DevRemoval};
 use serde::Serialize;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -137,6 +139,10 @@ fn unused_volume(name: &str) -> DevArtifact {
         removal: DevRemoval::NotRemovable {
             reason: DevNotRemovableReason::ManualConfirmation,
         },
+        impact: CacheImpact::ManualOnly,
+        requires_close: false,
+        last_modified_ms: None,
+        requires_admin: false,
     }
 }
 
@@ -176,6 +182,10 @@ fn parse_image_line(line: &str) -> Option<DevArtifact> {
         size_bytes: parse_docker_size(size.trim()),
         protected: false,
         removal: DevRemoval::DockerImage,
+        impact: CacheImpact::Safe,
+        requires_close: false,
+        last_modified_ms: None,
+        requires_admin: false,
     })
 }
 
@@ -198,24 +208,41 @@ pub fn parse_docker_size(text: &str) -> u64 {
 /// Apaga imagens Docker APENAS pelos ids da lista confirmada (FR-10), via
 /// `docker rmi`. Volumes nunca passam por aqui. Cada id devolve sempre um
 /// resultado com motivo.
-pub fn delete_docker_images(run: DockerRunner, ids: &[String]) -> Vec<DeleteItemResult> {
+pub fn delete_docker_images(
+    run: DockerRunner,
+    ids: &[String],
+    mode: DeleteMode,
+) -> Vec<DeleteItemResult> {
     ids.iter()
         .map(|id| {
-            let outcome = run(&["rmi", id]);
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return make_result(id, DeleteStatus::Protected, 0, 0, None, None);
+            }
+            if mode == DeleteMode::Simulate {
+                // Simulação: valida formato, nunca invoca `docker rmi`.
+                return make_result(id, DeleteStatus::Simulated, 0, 0, None, None);
+            }
+            let outcome = run(&["rmi", trimmed]);
             if outcome.ok {
-                DeleteItemResult {
-                    path: id.clone(),
-                    freed_bytes: 0,
-                    status: DeleteStatus::Deleted,
-                    detail: None,
-                }
+                // Docker images são sempre removidas permanentemente via CLI.
+                make_result(
+                    id,
+                    DeleteStatus::Deleted,
+                    0,
+                    0,
+                    Some(DeleteReason::DockerPermanent),
+                    None,
+                )
             } else {
-                DeleteItemResult {
-                    path: id.clone(),
-                    freed_bytes: 0,
-                    status: DeleteStatus::Failed,
-                    detail: non_empty(&outcome.stderr),
-                }
+                make_result(
+                    id,
+                    DeleteStatus::Failed,
+                    0,
+                    0,
+                    None,
+                    non_empty(&outcome.stderr),
+                )
             }
         })
         .collect()
@@ -433,11 +460,12 @@ mod tests {
             ..working_fake()
         };
         let ids = vec!["aaa".to_string(), "bbb".to_string()];
-        let results = delete_docker_images(&mut |args| fake.handle(args), &ids);
+        let results = delete_docker_images(&mut |args| fake.handle(args), &ids, DeleteMode::Permanent);
 
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].path, "aaa");
         assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert_eq!(results[0].reason, Some(DeleteReason::DockerPermanent));
         assert_eq!(results[1].path, "bbb");
         assert_eq!(results[1].status, DeleteStatus::Failed);
         // Motivo do falhanço disponível para o relatório.
@@ -445,5 +473,20 @@ mod tests {
 
         // Apenas os ids confirmados; nenhum outro comando (nem volumes).
         assert_eq!(fake.calls, vec!["rmi aaa", "rmi bbb"]);
+    }
+
+    #[test]
+    fn simulate_never_calls_docker_rmi() {
+        let mut fake = working_fake();
+        let ids = vec!["aaa".to_string(), "bbb".to_string(), "-rm".to_string()];
+        let results = delete_docker_images(
+            &mut |args| fake.handle(args),
+            &ids,
+            DeleteMode::Simulate,
+        );
+        assert_eq!(results[0].status, DeleteStatus::Simulated);
+        assert_eq!(results[1].status, DeleteStatus::Simulated);
+        assert_eq!(results[2].status, DeleteStatus::Protected);
+        assert!(fake.calls.is_empty(), "Simulate não chama a CLI Docker: {:?}", fake.calls);
     }
 }

@@ -1,8 +1,14 @@
 // Isolated, in-memory dataset for the non-Tauri browser preview only.
 import type {
+  ActionCapability,
   CategoryReport,
   CleanCategoryId,
   DeleteItemResult,
+  DeleteMode,
+  Settings,
+  SettingsLoadResult,
+  DiagnosticExportInfo,
+  ElevatedRunResult,
   DeveloperScanReport,
   DevRootReport,
   DockerReport,
@@ -12,6 +18,21 @@ import type {
   Residual,
   ScannedItem,
   UninstallResult,
+  RegistryTarget,
+  SnapshotCandidate,
+  UninstallAnalysis,
+  RunningProcess,
+  TracedInstallResult,
+  BeginSnapshotResult,
+  CacheImpact,
+  VhdxDisk,
+  CompactRunResult,
+  DiskScanMeta,
+  DiskComparison,
+  TypeUsage,
+  FileTypeCategory,
+  FolderDelta,
+  FileDelta,
 } from "./commands";
 const MB = 1024 ** 2,
   GB = 1024 * MB;
@@ -29,6 +50,68 @@ function item(
   return { path, sizeBytes, kind };
 }
 const remaining = ({ path }: { path: string }) => !removed.has(path);
+
+const demoSettings: Settings = {
+  schema_version: 1,
+  migratedLegacy: true,
+  lightTheme: false,
+  autoScan: true,
+  developerRoots: [],
+  exclusions: [],
+  rememberHistory: false,
+  history: [],
+};
+
+const normKey = (value: string) =>
+  value.replace(/\//g, "\\").toLowerCase().split("\\").filter(Boolean);
+
+function isExcludedDemo(path: string): boolean {
+  const target = normKey(path);
+  return demoSettings.exclusions.some((raw) => {
+    const prefix = normKey(raw);
+    return prefix.length > 0 && target.length >= prefix.length &&
+      prefix.every((seg, i) => seg === target[i]);
+  });
+}
+
+function sanitizeDemoSettings(input: Settings): Settings {
+  const cleanList = (arr: string[]) => [
+    ...new Map(arr.map((x) => [x.trim().toLowerCase(), x.trim()])).values(),
+  ].filter((x) => x.length > 0).slice(0, 500);
+  return {
+    schema_version: 1,
+    migratedLegacy: input.migratedLegacy,
+    lightTheme: input.lightTheme,
+    autoScan: input.autoScan,
+    developerRoots: cleanList(input.developerRoots),
+    exclusions: cleanList(input.exclusions),
+    rememberHistory: input.rememberHistory,
+    history: input.history.slice(0, 20),
+  };
+}
+
+export async function loadSettings(): Promise<SettingsLoadResult> {
+  return {
+    settings: {
+      ...demoSettings,
+      developerRoots: [...demoSettings.developerRoots],
+      exclusions: [...demoSettings.exclusions],
+      history: [...demoSettings.history],
+    },
+    warning: null,
+  };
+}
+
+export async function saveSettings(input: Settings): Promise<Settings> {
+  const clean = sanitizeDemoSettings(input);
+  Object.assign(demoSettings, clean);
+  return { ...clean, developerRoots: [...clean.developerRoots], exclusions: [...clean.exclusions] };
+}
+
+export async function exportDiagnostics(path: string): Promise<DiagnosticExportInfo> {
+  await wait();
+  return { path, fileCount: 3, totalBytes: 48_128 };
+}
 const apps: [string, string, string, number][] = [
   ["7-Zip", "Igor Pavlov", "24.09", 8],
   ["Adobe Acrobat", "Adobe", "25.1", 1840],
@@ -58,8 +141,12 @@ let programs: InstalledProgram[] = apps.map(
     version,
     sizeBytes: mb * MB,
     installDate: `2025-${String((i % 12) + 1).padStart(2, "0")}-${10 + (i % 18)}`,
-    uninstallString: `"C:\\Program Files\\${name}\\uninstall.exe"`,
+    // Figma não tem desinstalador oficial registado → exercita a limpeza forçada.
+    uninstallString:
+      name === "Figma" ? null : `"C:\\Program Files\\${name}\\uninstall.exe"`,
     quietUninstallString: null,
+    installLocation: `C:\\Program Files\\${name}`,
+    displayIcon: `C:\\Program Files\\${name}\\${name}.exe`,
   }),
 );
 export async function inventory() {
@@ -72,25 +159,64 @@ export async function uninstall(command: string): Promise<UninstallResult> {
   programs = programs.filter((p) => p !== app);
   return { status: "success", exitCode: 0, failure: null };
 }
-export async function residuals(name: string): Promise<Residual[]> {
+export async function residuals(
+  name: string,
+  publisher?: string | null,
+  installLocation?: string | null,
+  installed = false,
+): Promise<Residual[]> {
   await wait();
+  const uninstallKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${name}`;
   const entries: Residual[] = [
     {
       ...item(`C:\\Users\\Alex\\AppData\\Local\\${name}`, 164),
       residualType: "localAppDataFolder",
+      requiresAdmin: false,
+      removable: true,
     },
     {
       ...item(`C:\\Program Files\\${name}`, 32),
       residualType: "programFilesFolder",
+      requiresAdmin: true,
+      removable: true,
     },
     {
-      ...item(
-        `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${name}`,
-        0,
-      ),
+      path: uninstallKey,
       residualType: "registryUninstallKey",
+      sizeBytes: 0,
+      requiresAdmin: false,
+      removable: true,
+      registry: { kind: "key", path: uninstallKey },
     },
   ];
+  if (installLocation) {
+    const existing = entries.findIndex(
+      (entry) => entry.path.toLowerCase() === installLocation.toLowerCase(),
+    );
+    if (existing >= 0) {
+      entries[existing] = {
+        ...entries[existing],
+        residualType: "installLocationFolder",
+        requiresAdmin: true,
+        removable: !installed,
+      };
+    } else {
+      entries.push({
+        ...item(installLocation, 48),
+        residualType: "installLocationFolder",
+        requiresAdmin: true,
+        removable: !installed,
+      });
+    }
+  }
+  if (publisher) {
+    entries.push({
+      ...item(`C:\\ProgramData\\${publisher.split(",")[0].trim()}`, 12),
+      residualType: "publisherFolder",
+      requiresAdmin: true,
+      removable: true,
+    });
+  }
   return entries.filter(remaining);
 }
 let first = true;
@@ -101,17 +227,20 @@ export async function system(): Promise<CategoryReport[]> {
     id: CleanCategoryId,
     base: string,
     files: [string, number, number][],
-    locked = false,
+    requiresAdmin = false,
   ): CategoryReport {
     const all = files
       .map(([file, mb, count]) => ({
         ...item(base + "\\" + file, mb, count === 1 ? "file" : "directory"),
         count,
-        protected: locked,
+        protected: false,
+        requiresAdmin,
+        excluded: isExcludedDemo(base + "\\" + file),
       }))
       .filter(remaining);
     return {
       id,
+      requiresAdmin,
       locations: [base],
       items: all,
       fileCount: all.reduce((a, x) => a + x.count, 0),
@@ -147,18 +276,37 @@ export async function system(): Promise<CategoryReport[]> {
 }
 export async function globalCaches(): Promise<DevRootReport[]> {
   await wait();
-  const dirs: [DevArtifactType, string, number][] = [
-    ["cargoArchives", ".cargo\\registry\\cache", 1380],
-    ["cargoSources", ".cargo\\registry\\src", 3410],
-    ["npmCache", "AppData\\Local\\npm-cache\\_cacache", 1720],
-    ["pnpmStore", "AppData\\Local\\pnpm\\store", 812],
-    ["pipCache", "AppData\\Local\\pip\\Cache", 560],
-    ["gradleCache", ".gradle\\caches", 2230],
-    ["nugetCache", "AppData\\Local\\NuGet\\v3-cache", 302],
+  const now = Date.now();
+  const day = 86_400_000;
+  const dirs: [DevArtifactType, string, number, CacheImpact, boolean, number][] = [
+    ["cargoArchives", ".cargo\\registry\\cache", 1380, "redownload", false, 2],
+    ["cargoSources", ".cargo\\registry\\src", 3410, "redownload", false, 2],
+    ["npmCache", "AppData\\Local\\npm-cache\\_cacache", 1720, "redownload", false, 4],
+    ["pnpmStore", "AppData\\Local\\pnpm\\store", 812, "redownload", false, 9],
+    ["pipCache", "AppData\\Local\\pip\\Cache", 560, "redownload", false, 15],
+    ["gradleCache", ".gradle\\caches", 2230, "redownload", false, 21],
+    ["nugetCache", "AppData\\Local\\NuGet\\v3-cache", 302, "redownload", false, 40],
+    ["goBuildCache", "AppData\\Local\\go-build", 940, "safe", false, 1],
+    ["goModCache", "go\\pkg\\mod", 2650, "redownload", false, 30],
+    ["composerCache", "AppData\\Local\\Composer\\cache", 480, "redownload", false, 60],
+    ["mavenRepository", ".m2\\repository", 3120, "redownload", false, 90],
+    ["condaPackages", "miniconda3\\pkgs", 4870, "redownload", false, 120],
+    ["huggingFaceCache", ".cache\\huggingface\\hub", 8640, "manualOnly", false, 45],
+    ["ollamaModels", ".ollama\\models", 12300, "manualOnly", true, 6],
+    ["nugetPackages", ".nuget\\packages", 1920, "redownload", false, 75],
+    ["playwrightBrowsers", "AppData\\Local\\ms-playwright", 2210, "redownload", false, 10],
+    ["puppeteerCache", ".cache\\puppeteer", 640, "redownload", false, 55],
   ];
   return dirs
-    .map(([artifactType, suffix, size]) => {
+    .map(([artifactType, suffix, size, impact, requiresClose, ageDays]) => {
       const path = "C:\\Users\\Demo\\" + suffix;
+      const manual = impact === "manualOnly";
+      const excluded = isExcludedDemo(path);
+      const removal = excluded
+        ? ({ code: "notRemovable", reason: "excluded" } as const)
+        : manual
+          ? ({ code: "notRemovable", reason: "manualConfirmation" } as const)
+          : ({ code: "filesystem" } as const);
       return {
         path,
         error: null,
@@ -167,7 +315,11 @@ export async function globalCaches(): Promise<DevRootReport[]> {
             ...item(path, size),
             artifactType,
             protected: false,
-            removal: { code: "filesystem" as const },
+            removal,
+            impact,
+            requiresClose,
+            lastModifiedMs: now - ageDays * day,
+            requiresAdmin: false,
           },
         ],
       };
@@ -187,6 +339,10 @@ export async function docker(): Promise<DockerReport> {
         artifactType: "dockerImage" as const,
         protected: false,
         removal: { code: "dockerImage" as const },
+        impact: "safe" as const,
+        requiresClose: false,
+        lastModifiedMs: null,
+        requiresAdmin: false,
       },
     ].filter(remaining),
     unusedVolumes: [
@@ -195,6 +351,10 @@ export async function docker(): Promise<DockerReport> {
         artifactType: "dockerVolume",
         protected: false,
         removal: { code: "notRemovable", reason: "manualConfirmation" },
+        impact: "manualOnly" as const,
+        requiresClose: false,
+        lastModifiedMs: null,
+        requiresAdmin: false,
       },
     ],
   };
@@ -202,6 +362,18 @@ export async function docker(): Promise<DockerReport> {
 
 export async function developer(roots: string[]): Promise<DeveloperScanReport> {
   await wait();
+  const now = Date.now();
+  const day = 86_400_000;
+  const meta: Record<
+    string,
+    { impact: CacheImpact; requiresClose: boolean; ageDays: number }
+  > = {
+    nextCache: { impact: "safe", requiresClose: false, ageDays: 3 },
+    pythonBytecode: { impact: "safe", requiresClose: false, ageDays: 12 },
+    nodeModules: { impact: "redownload", requiresClose: false, ageDays: 45 },
+    rustTarget: { impact: "safe", requiresClose: false, ageDays: 190 },
+    unityLibrary: { impact: "redownload", requiresClose: true, ageDays: 200 },
+  };
   return {
     roots: roots.map((path) => ({
       path,
@@ -224,34 +396,303 @@ export async function developer(roots: string[]): Promise<DeveloperScanReport> {
             ...item(path + "\\core\\target", 2300),
             artifactType: "rustTarget",
           },
+          {
+            ...item(path + "\\game\\Library", 1450),
+            artifactType: "unityLibrary",
+          },
         ] as const
       )
         .filter(remaining)
-        .map((a) => ({
-          ...a,
-          protected: false,
-          removal: { code: "filesystem" },
-        })),
+        .map((a) => {
+          const info = meta[a.artifactType];
+          return {
+            ...a,
+            protected: false,
+            removal: isExcludedDemo(a.path)
+              ? ({ code: "notRemovable", reason: "excluded" } as const)
+              : ({ code: "filesystem" } as const),
+            impact: info.impact,
+            requiresClose: info.requiresClose,
+            lastModifiedMs: now - info.ageDays * day,
+            requiresAdmin: false,
+          };
+        }),
     })),
     docker: null,
   };
 }
-export async function remove(paths: string[]): Promise<DeleteItemResult[]> {
+export async function remove(
+  paths: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
   await wait();
   return paths.map((path) => {
-    const freedBytes = sizes.get(path) ?? 0;
+    const sizeBytes = sizes.get(path) ?? 0;
+    if (isExcludedDemo(path)) {
+      return { path, freedBytes: 0, sizeBytes, status: "protected", reason: "excludedByUser" as const };
+    }
+    if (mode === "simulate") {
+      // Simulação: devolve o que faria sem mutar o dataset nem o disco livre.
+      return { path, freedBytes: 0, sizeBytes, status: "simulated" };
+    }
+    if (mode === "recycle" && !path.toLowerCase().includes("$recycle.bin")) {
+      // Movido para a Reciclagem: sai da pasta de origem mas não liberta disco.
+      removed.add(path);
+      return { path, freedBytes: 0, sizeBytes, status: "recycled" };
+    }
+    // Permanente (ou item que já estava na Reciclagem): liberta espaço.
     removed.add(path);
-    freed += freedBytes;
-    return { path, freedBytes, status: "deleted" };
+    freed += sizeBytes;
+    return {
+      path,
+      freedBytes: sizeBytes,
+      sizeBytes,
+      status: "deleted",
+      reason: mode === "recycle" ? ("recycleBinItem" as const) : null,
+    };
   });
+}
+
+export async function removeRegistry(
+  targets: RegistryTarget[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  await wait();
+  return targets.map((target) => {
+    const path =
+      target.kind === "key" ? target.path : `${target.key}\\${target.name}`;
+    const excluded =
+      isExcludedDemo(path) ||
+      (target.kind === "value" && isExcludedDemo(target.key));
+    if (excluded) {
+      return { path, freedBytes: 0, sizeBytes: 0, status: "protected", reason: "excludedByUser" as const };
+    }
+    if (mode === "simulate") {
+      return { path, freedBytes: 0, sizeBytes: 0, status: "simulated" };
+    }
+    removed.add(path);
+    return {
+      path,
+      freedBytes: 0,
+      sizeBytes: 0,
+      status: "deleted",
+      reason: "registryBackupSaved" as const,
+    };
+  });
+}
+
+export async function removeDocker(
+  ids: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  await wait();
+  return ids.map((path) => {
+    if (mode === "simulate") {
+      return { path, freedBytes: 0, sizeBytes: 0, status: "simulated" };
+    }
+    removed.add(path);
+    return {
+      path,
+      freedBytes: 0,
+      sizeBytes: 0,
+      status: "deleted",
+      reason: "dockerPermanent" as const,
+    };
+  });
+}
+
+export async function elevatedDelete(
+  paths: string[],
+  registryTargets: RegistryTarget[],
+  mode: DeleteMode,
+): Promise<ElevatedRunResult> {
+  if (mode === "simulate") {
+    return { status: "invalidJob", results: [] };
+  }
+  const results = [
+    ...(await remove(paths, mode)),
+    ...(await removeRegistry(registryTargets, mode)),
+  ];
+  return { status: "completed", results };
+}
+
+export async function actionCapabilities(): Promise<ActionCapability[]> {
+  return [
+    { action: "userTemp", requiresAdmin: false },
+    { action: "systemTemp", requiresAdmin: true },
+    { action: "windowsUpdateTemp", requiresAdmin: true },
+    { action: "browserCache", requiresAdmin: false },
+    { action: "recycleBin", requiresAdmin: false },
+    { action: "developerCache", requiresAdmin: false },
+    { action: "programFilesResidual", requiresAdmin: true },
+    { action: "registryHkcuResidual", requiresAdmin: false },
+    { action: "registryHklmResidual", requiresAdmin: true },
+  ];
 }
 export const capacity = () => ({
   root: "C:\\",
   totalBytes: 512 * GB,
   freeBytes: 164 * GB + freed,
 });
+function demoTypeFor(path: string): FileTypeCategory {
+  const ext = path.toLowerCase().split(".").pop() ?? "";
+  if (["mp4", "mkv", "avi", "mov", "webm"].includes(ext)) return "video";
+  if (["jpg", "jpeg", "png", "gif", "webp"].includes(ext)) return "image";
+  if (["iso", "img", "vhdx", "vhd"].includes(ext)) return "iso";
+  if (["zip", "rar", "7z", "tar", "gz", "msi"].includes(ext)) return "archive";
+  if (["dmp"].includes(ext)) return "memoryDump";
+  if (["mp3", "wav", "flac"].includes(ext)) return "audio";
+  if (["pdf", "doc", "docx", "txt", "md"].includes(ext)) return "document";
+  if (["exe", "dll", "sys"].includes(ext)) return "executable";
+  if (["rs", "ts", "tsx", "js", "py", "json"].includes(ext)) return "code";
+  return "other";
+}
+
+interface DemoScanSummary extends DiskScanMeta {
+  folders: ScannedItem[];
+  largest: ScannedItem[];
+}
+
+const demoScans: DemoScanSummary[] = [];
+let demoScanCounter = 0;
+
+function seedDemoScans() {
+  if (demoScans.length > 0) return;
+  const now = Date.now();
+  const day = 86_400_000;
+  const names = [
+    "Users",
+    "Program Files",
+    "Windows",
+    "ProgramData",
+    "Program Files (x86)",
+    "Projetos",
+    "Backups",
+  ];
+  const files = [
+    "Users\\Alex\\Videos\\Férias.mp4",
+    "Users\\Alex\\Downloads\\Linux.iso",
+    "Users\\Alex\\Documentos\\Arquivo.zip",
+    "Program Files\\Steam\\Games.pak",
+  ];
+  const seed = (
+    ageDays: number,
+    folderGb: number[],
+    fileGb: number[],
+    fileCount: number,
+  ) => {
+    const folders: ScannedItem[] = names.map((name, i) => ({
+      path: `C:\\${name}`,
+      kind: "directory" as const,
+      sizeBytes: Math.floor(folderGb[i] * GB),
+    }));
+    const largest: ScannedItem[] = files.map((name, i) => ({
+      path: `C:\\${name}`,
+      kind: "file" as const,
+      sizeBytes: Math.floor(fileGb[i] * GB),
+    }));
+    demoScans.push({
+      id: `demo-scan-${++demoScanCounter}`,
+      root: "C:\\",
+      scannedAtMs: now - ageDays * day,
+      totalBytes: folders.reduce((sum, f) => sum + f.sizeBytes, 0),
+      fileCount,
+      backend: "walk",
+      folders,
+      largest,
+    });
+  };
+  seed(3, [128, 78, 44, 24, 17, 10, 6], [36, 20, 9, 14], 16);
+  seed(1, [142, 82, 47, 26, 18, 13, 8], [60, 28, 12, 22], 16);
+}
+
+export async function listDiskScans(): Promise<DiskScanMeta[]> {
+  seedDemoScans();
+  return demoScans
+    .map(({ folders: _folders, largest: _largest, ...meta }) => meta)
+    .sort((a, b) => b.scannedAtMs - a.scannedAtMs);
+}
+
+export async function compareDiskScans(
+  fromId: string,
+  toId: string,
+): Promise<DiskComparison> {
+  await wait();
+  seedDemoScans();
+  const from = demoScans.find((scan) => scan.id === fromId);
+  const to = demoScans.find((scan) => scan.id === toId);
+  if (!from || !to) throw { code: "scanNotFound" };
+  const folderMap = new Map<
+    string,
+    { path: string; fromBytes: number; toBytes: number }
+  >();
+  for (const item of from.folders) {
+    folderMap.set(item.path.toLowerCase(), {
+      path: item.path,
+      fromBytes: item.sizeBytes,
+      toBytes: 0,
+    });
+  }
+  for (const item of to.folders) {
+    const key = item.path.toLowerCase();
+    const entry = folderMap.get(key) ?? {
+      path: item.path,
+      fromBytes: 0,
+      toBytes: 0,
+    };
+    entry.toBytes = item.sizeBytes;
+    folderMap.set(key, entry);
+  }
+  const folders: FolderDelta[] = [...folderMap.values()]
+    .map((entry) => ({ ...entry, deltaBytes: entry.toBytes - entry.fromBytes }))
+    .filter((entry) => entry.deltaBytes !== 0)
+    .sort((a, b) => Math.abs(b.deltaBytes) - Math.abs(a.deltaBytes))
+    .slice(0, 200);
+  const fileMap = new Map<
+    string,
+    { path: string; fromBytes: number; toBytes: number }
+  >();
+  for (const item of from.largest) {
+    fileMap.set(item.path.toLowerCase(), {
+      path: item.path,
+      fromBytes: item.sizeBytes,
+      toBytes: 0,
+    });
+  }
+  for (const item of to.largest) {
+    const key = item.path.toLowerCase();
+    const entry = fileMap.get(key) ?? {
+      path: item.path,
+      fromBytes: 0,
+      toBytes: 0,
+    };
+    entry.toBytes = item.sizeBytes;
+    fileMap.set(key, entry);
+  }
+  const grownFiles: FileDelta[] = [...fileMap.values()]
+    .map((entry) => ({ ...entry, deltaBytes: entry.toBytes - entry.fromBytes }))
+    .filter((entry) => entry.deltaBytes > 0)
+    .sort((a, b) => b.deltaBytes - a.deltaBytes)
+    .slice(0, 50);
+  const meta = ({
+    folders: _folders,
+    largest: _largest,
+    ...rest
+  }: DemoScanSummary): DiskScanMeta => rest;
+  return {
+    root: to.root,
+    from: meta(from),
+    to: meta(to),
+    totalDeltaBytes: to.totalBytes - from.totalBytes,
+    fileCountDelta: to.fileCount - from.fileCount,
+    folders,
+    grownFiles,
+  };
+}
+
 export async function disk(path: string): Promise<DiskReport> {
   await wait();
+  seedDemoScans();
   const folders = [
     "Users",
     "Program Files",
@@ -267,11 +708,11 @@ export async function disk(path: string): Promise<DiskReport> {
       "Alex\\Downloads\\Linux.iso",
       "Alex\\Documentos\\Arquivo.zip",
     ],
-    ["Steam\\Games.pak", "Adobe\\assets.dat", "Microsoft\\Office.bin"],
-    ["System32\\system.dat", "Installer\\update.msi"],
-    ["Packages\\data.bin", "Cache\\cache.bin"],
+    ["Steam\\Games.exe", "Adobe\\assets.png", "Microsoft\\Office.pdf"],
+    ["System32\\system.dmp", "Installer\\update.msi"],
+    ["Packages\\data.mp3", "Cache\\cache.bin"],
     ["Common Files\\data.bin", "Apps\\assets.pak"],
-    ["app\\target\\build.lib", "web\\public\\video.mp4"],
+    ["app\\target\\build.rs", "web\\public\\video.mp4"],
     ["2025.zip", "2024.zip"],
   ];
   const totals = [
@@ -291,10 +732,22 @@ export async function disk(path: string): Promise<DiskReport> {
           (group.length * (group.length + 1)),
       ),
       kind: "file" as const,
+      protected: false,
+      excluded: isExcludedDemo(`C:\\${folders[i]}\\${name}`),
     })),
   );
   const prefix = path.endsWith("\\") ? path : path + "\\";
-  const largest = files
+  const isUnderRemoved = (p: string) => {
+    const n = p.toLowerCase().replace(/[/]/g, "\\");
+    return [...removed].some((r) => {
+      const rn = r.toLowerCase().replace(/[/]/g, "\\").replace(/\\+$/, "");
+      return n === rn || n.startsWith(rn + "\\");
+    });
+  };
+  const scoped = files.filter(
+    (f) => f.path.startsWith(prefix) && !isUnderRemoved(f.path),
+  );
+  const largest = scoped
     .filter((f) => f.path.startsWith(prefix))
     .sort((a, b) => b.sizeBytes - a.sizeBytes);
   const children = new Map<string, ScannedItem>();
@@ -306,12 +759,251 @@ export async function disk(path: string): Promise<DiskReport> {
       sizeBytes: (children.get(child)?.sizeBytes ?? 0) + file.sizeBytes,
     });
   }
-  return {
-    items: [...children.values()].sort((a, b) => b.sizeBytes - a.sizeBytes),
+  const items = [...children.values()].sort((a, b) => b.sizeBytes - a.sizeBytes);
+  for (const entry of [...items, ...scoped]) sizes.set(entry.path, entry.sizeBytes);
+  const byTypeMap = new Map<FileTypeCategory, TypeUsage>();
+  for (const file of scoped) {
+    const category = demoTypeFor(file.path);
+    const usage = byTypeMap.get(category) ?? {
+      category,
+      bytes: 0,
+      fileCount: 0,
+    };
+    usage.bytes += file.sizeBytes;
+    usage.fileCount += 1;
+    byTypeMap.set(category, usage);
+  }
+  const byType = [...byTypeMap.values()].sort((a, b) => b.bytes - a.bytes);
+  const report: DiskReport = {
+    items,
     largest,
-    totalBytes: largest.reduce((a, b) => a + b.sizeBytes, 0),
-    fileCount: largest.length,
+    totalBytes: scoped.reduce((a, b) => a + b.sizeBytes, 0),
+    fileCount: scoped.length,
     skipped: 0,
     omitted: 0,
+    backend: "walk",
+    cacheHits: 0,
+    cacheMisses: items.length,
+    byType,
   };
+  demoScans.push({
+    id: `demo-scan-${++demoScanCounter}`,
+    root: path,
+    scannedAtMs: Date.now(),
+    totalBytes: report.totalBytes,
+    fileCount: report.fileCount,
+    backend: "walk",
+    folders: items,
+    largest: largest.slice(0, 100),
+  });
+  if (demoScans.length > 20) demoScans.splice(0, demoScans.length - 20);
+  return report;
+}
+
+// M3.1 — WSL2 e Docker Desktop (compactação simulada; nunca apaga)
+
+let vhdxDisks: VhdxDisk[] = [
+  {
+    id: "vhdx-ubuntu",
+    label: "Ubuntu22.04LTS",
+    path: "C:\\Users\\Alex\\AppData\\Local\\Packages\\CanonicalGroupLimited.Ubuntu22.04LTS_79rhkp1fndgsc\\LocalState\\ext4.vhdx",
+    sizeBytes: Math.round(18.4 * GB),
+    kind: "wsl",
+  },
+  {
+    id: "vhdx-docker",
+    label: "Docker Desktop",
+    path: "C:\\Users\\Alex\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx",
+    sizeBytes: Math.round(34.2 * GB),
+    kind: "dockerDesktop",
+  },
+];
+
+export async function listVhdxDisks(): Promise<VhdxDisk[]> {
+  await wait();
+  return vhdxDisks.map((disk) => ({ ...disk }));
+}
+
+export async function compactVhdx(disk: VhdxDisk): Promise<CompactRunResult> {
+  await wait();
+  const existing = vhdxDisks.find((candidate) => candidate.path === disk.path);
+  if (!existing) {
+    return {
+      status: "invalidDisk",
+      diskId: disk.id,
+      path: disk.path,
+      strategy: "diskpart",
+      beforeBytes: disk.sizeBytes,
+      afterBytes: disk.sizeBytes,
+      savedBytes: 0,
+      steps: [],
+    };
+  }
+  const before = existing.sizeBytes;
+  const after = Math.round(before * 0.62);
+  existing.sizeBytes = after;
+  vhdxDisks = [...vhdxDisks];
+  return {
+    status: "completed",
+    diskId: existing.id,
+    path: existing.path,
+    strategy: "diskpart",
+    beforeBytes: before,
+    afterBytes: after,
+    savedBytes: before - after,
+    steps: [
+      ...(existing.kind === "wsl"
+        ? [{ step: "wslShutdown" as const, ok: true, exitCode: 0 }]
+        : []),
+      { step: "diskpartCompact" as const, ok: true, exitCode: 0 },
+    ],
+  };
+}
+
+// M1.1/M1.2/M2.1/M2.2/M2.3/M2.4 — equivalentes de demonstração
+
+const normName = (value: string) =>
+  value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+let snapshotCounter = 0;
+let traceCounter = 0;
+const tracedProfiles = new Map<string, { id: string; programName: string }>();
+const snapshotCandidates = new Map<string, SnapshotCandidate[]>();
+
+function demoCandidates(
+  programName: string,
+  installLocation: string | null,
+): SnapshotCandidate[] {
+  const existing = snapshotCandidates.get(programName);
+  if (existing) return existing.filter(remaining);
+  const dataFolder = item(`C:\\ProgramData\\${programName}`, 74);
+  const roamingFolder = item(
+    `C:\\Users\\Alex\\AppData\\Roaming\\${programName}`,
+    96,
+  );
+  const runKey = "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+  const list: SnapshotCandidate[] = [
+    {
+      kind: "folder",
+      path: dataFolder.path,
+      group: "probably",
+      requiresAdmin: true,
+      manualOnly: false,
+      sizeBytes: dataFolder.sizeBytes,
+      firstSeenMs: Date.now(),
+    },
+    {
+      kind: "folder",
+      path: roamingFolder.path,
+      group: "probably",
+      requiresAdmin: false,
+      manualOnly: false,
+      sizeBytes: roamingFolder.sizeBytes,
+      firstSeenMs: Date.now(),
+    },
+    {
+      kind: "registryValue",
+      path: `${runKey}\\${programName}`,
+      keyPath: runKey,
+      valueName: programName,
+      group: "related",
+      requiresAdmin: false,
+      manualOnly: false,
+      sizeBytes: 0,
+      firstSeenMs: Date.now(),
+    },
+  ];
+  if (installLocation && installLocation.length > 0) {
+    list.push({
+      kind: "folder",
+      path: installLocation,
+      group: "probably",
+      requiresAdmin: true,
+      manualOnly: false,
+      sizeBytes: sizes.get(installLocation) ?? 48 * MB,
+      firstSeenMs: Date.now(),
+    });
+  }
+  snapshotCandidates.set(programName, list);
+  return list;
+}
+
+export async function beginUninstallSnapshot(): Promise<BeginSnapshotResult> {
+  await wait();
+  snapshotCounter += 1;
+  return { snapshotId: `demo-snapshot-${snapshotCounter}` };
+}
+
+export async function listRunningUnder(
+  installLocation: string | null,
+): Promise<RunningProcess[]> {
+  if (!installLocation) return [];
+  if (installLocation.includes("Docker Desktop")) {
+    return [
+      {
+        pid: 4242,
+        name: "Docker Desktop.exe",
+        path: `${installLocation}\\Docker Desktop.exe`,
+      },
+    ];
+  }
+  return [];
+}
+
+export async function completeUninstallAnalysis(
+  snapshotId: string,
+  programName: string,
+  installLocation: string | null,
+): Promise<UninstallAnalysis> {
+  await wait();
+  const trace = tracedProfiles.get(normName(programName));
+  return {
+    snapshotId,
+    source: trace ? "traced" : "snapshot",
+    traceId: trace ? trace.id : null,
+    candidates: demoCandidates(programName, installLocation),
+    filteredCount: trace ? 0 : 2,
+  };
+}
+
+export async function runTracedInstall(
+  installerPath: string,
+): Promise<TracedInstallResult> {
+  await wait();
+  const file = installerPath.split(/[\\/]/).pop() ?? "app-setup.exe";
+  const programName = file.replace(/\\.(exe|msi|bat|cmd)$/i, "");
+  traceCounter += 1;
+  const id = `demo-trace-${traceCounter}`;
+  tracedProfiles.set(normName(programName), { id, programName });
+  if (!programs.some((p) => normName(p.name) === normName(programName))) {
+    programs = [
+      ...programs,
+      {
+        name: programName,
+        publisher: "Demonstração",
+        version: "1.0",
+        sizeBytes: 120 * MB,
+        installDate: "2026-12-27",
+        uninstallString: `"C:\\Program Files\\${programName}\\uninstall.exe"`,
+        quietUninstallString: null,
+        installLocation: `C:\\Program Files\\${programName}`,
+        displayIcon: `C:\\Program Files\\${programName}\\${programName}.exe`,
+      },
+    ];
+  }
+  return {
+    profileId: id,
+    programName,
+    entryCount: 3,
+    savedPath: `C:\\Users\\Alex\\AppData\\Local\\Cleanarator\\Traces\\${id}.json`,
+  };
+}
+
+export async function getProgramIcon(
+  _displayIcon: string | null,
+): Promise<string | null> {
+  // Demonstração sem ícones reais: a UI mostra a inicial do nome.
+  return null;
 }

@@ -9,12 +9,16 @@ import { SystemCleanupScreen } from "./screens/SystemCleanupScreen";
 import { DeveloperScreen } from "./screens/DeveloperScreen";
 import { ReportScreen } from "./screens/ReportScreen";
 import { DiskScreen } from "./screens/DiskScreen";
-import { Screen } from "./components/Screen";
+import { SettingsScreen } from "./screens/SettingsScreen";
+import { useSettings } from "./state/settings";
+import { filterLastOperations } from "./state/operationValidation";
 import { useCurrentView } from "./state/useCurrentView";
 import { VIEWS } from "./state/navigation";
 import { refresh, useWorkspace } from "./state/workspace";
 import { useLastOperation } from "./state/lastOperation";
+import { useDeveloperAnalysis } from "./state/developer";
 import { isDemo } from "./api";
+import { APP_MESSAGES } from "./i18n/messages";
 import "@fontsource-variable/dm-sans";
 import "./App.css";
 
@@ -27,75 +31,6 @@ const screens = {
   disco: DiskScreen,
   settings: SettingsScreen,
 };
-function SettingsScreen() {
-  const general = useCurrentView((s) => s.section === "general");
-  const { remember, changeRetention, storageError } = useLastOperation();
-  const { light, automatic, toggle } = useWorkspace();
-  return (
-    <Screen id="settings">
-      <div className="panel settings">
-        {general ? (
-          <>
-            <label>
-              Tema claro
-              <input
-                type="checkbox"
-                checked={light}
-                onChange={() => toggle("light")}
-              />
-            </label>
-            <label>
-              Analisar temporários e caches ao iniciar
-              <input
-                type="checkbox"
-                checked={automatic}
-                onChange={() => toggle("automatic")}
-              />
-            </label>
-          </>
-        ) : (
-          <>
-            {!isDemo && (
-              <label>
-                Guardar o histórico neste dispositivo
-                <input
-                  type="checkbox"
-                  checked={remember}
-                  onChange={() => {
-                    if (
-                      !remember ||
-                      window.confirm(
-                        "Apagar o histórico guardado? Os resultados atuais continuam disponíveis até fechares a aplicação.",
-                      )
-                    ) {
-                      changeRetention(!remember);
-                    }
-                  }}
-                />
-              </label>
-            )}
-            <p className="dim">
-              {isDemo
-                ? "O histórico da demonstração é fictício e não fica guardado."
-                : "Por predefinição, o histórico só dura uma sessão. Se ativares esta opção, os últimos 20 relatórios, incluindo caminhos, podem ficar guardados localmente. Desativa-a para apagar os relatórios guardados."}
-            </p>
-            {storageError && (
-              <p role="alert" className="fail">
-                {storageError}
-              </p>
-            )}
-            {!isDemo && (
-              <p className="dim">
-                As cópias das chaves de registo são independentes do histórico.
-                Encontram-se em %LOCALAPPDATA%\Cleanarator\Registo.
-              </p>
-            )}
-          </>
-        )}
-      </div>
-    </Screen>
-  );
-}
 export default function App() {
   const { current, setCurrent } = useCurrentView();
   const Active = screens[current];
@@ -103,6 +38,23 @@ export default function App() {
   const { light, toggle } = useWorkspace();
   useEffect(() => {
     refresh(useWorkspace.getState().automatic);
+    // M0.3: carrega definições persistentes e aplica a workspace, histórico
+    // e pastas Developer (migração única do localStorage ocorre em settings.ts).
+    void useSettings
+      .getState()
+      .load()
+      .then((s) => {
+        useWorkspace.setState({ light: s.lightTheme, automatic: s.autoScan });
+        useLastOperation
+          .getState()
+          .applyFromSettings(
+            s.rememberHistory,
+            filterLastOperations(s.history),
+          );
+        useDeveloperAnalysis
+          .getState()
+          .applyPersistedRoots(s.developerRoots);
+      });
   }, []);
   return (
     <div
@@ -125,7 +77,7 @@ export default function App() {
           <header className="top">
             <button
               className="mobile"
-              aria-label="Menu"
+              aria-label={APP_MESSAGES.menuLabel}
               onClick={() => setMenu(true)}
             >
               <Menu />
@@ -133,17 +85,23 @@ export default function App() {
             <h1>{VIEWS[current].label}</h1>
             <div className="tools">
               <ToolFinder />
-              {isDemo && <span className="demo-tag">Demo</span>}
+              {isDemo && (
+                <span className="demo-tag">{APP_MESSAGES.demoTag}</span>
+              )}
               <button
                 className="icon"
-                title={light ? "Tema escuro" : "Tema claro"}
+                title={
+                  light
+                    ? APP_MESSAGES.darkTheme
+                    : APP_MESSAGES.lightTheme
+                }
                 onClick={() => toggle("light")}
               >
                 {light ? <Moon /> : <Sun />}
               </button>
               <button
                 className="icon"
-                title="Ajuda"
+                title={APP_MESSAGES.helpLabel}
                 onClick={() =>
                   document
                     .querySelector<HTMLDialogElement>("#help")
@@ -159,10 +117,10 @@ export default function App() {
       </main>
       <dialog id="help">
         <div className="between">
-          <h2>Ajuda</h2>
+          <h2>{APP_MESSAGES.helpTitle}</h2>
           <button
             className="icon"
-            aria-label="Fechar"
+            aria-label={APP_MESSAGES.closeLabel}
             onClick={() =>
               document.querySelector<HTMLDialogElement>("#help")?.close()
             }
@@ -170,33 +128,27 @@ export default function App() {
             <X />
           </button>
         </div>
-        {isDemo && (
-          <p className="ok">
-            Modo de demonstração: dados fictícios. Nenhuma ação afeta o teu PC.
-            Para usar dados reais, abre a aplicação para Windows.
-          </p>
-        )}
+        {isDemo && <p className="ok">{APP_MESSAGES.demoHelp}</p>}
         <p>
-          Usa <b>Ctrl + K</b> para pesquisar todos os menus e funções. As opções
-          sob o título mudam a vista da ferramenta.
+          {APP_MESSAGES.shortcutHelpBefore}
+          <b>Ctrl + K</b>
+          {APP_MESSAGES.shortcutHelpAfter}
         </p>
         <p>
-          <b>Desinstalador</b> — seleciona um programa e segue o assistente
-          oficial. Confirma que o programa foi removido antes de apagar
-          resíduos.
+          <b>{APP_MESSAGES.helpUninstallTitle}</b>
+          {APP_MESSAGES.helpUninstallBody}
         </p>
         <p>
-          <b>Limpeza</b> — fecha as aplicações, revê as categorias e confirma
-          apenas os itens de que não precisas. A eliminação é permanente.
+          <b>{APP_MESSAGES.helpCleanupTitle}</b>
+          {APP_MESSAGES.helpCleanupBody}
         </p>
         <p>
-          <b>Análise de disco</b> — escolhe uma unidade ou pasta e abre os
-          blocos do mapa para explorar o espaço ocupado. Esta análise é só de
-          leitura.
+          <b>{APP_MESSAGES.helpDiskTitle}</b>
+          {APP_MESSAGES.helpDiskBody}
         </p>
         <p>
-          <b>Developer</b> — compara caches globais, projetos e imagens Docker.
-          Exporta os relatórios no Histórico antes de fechar a aplicação.
+          <b>{APP_MESSAGES.helpDeveloperTitle}</b>
+          {APP_MESSAGES.helpDeveloperBody}
         </p>
       </dialog>
       <DeleteDialog />

@@ -1,4 +1,4 @@
-import { isDemo } from "../api";
+import { isDemo, type DeleteMode } from "../api";
 import { useWorkspace } from "../state/workspace";
 import { useEffect, useMemo, useRef } from "react";
 import {
@@ -11,22 +11,32 @@ import {
   DELETE_STATUS_MESSAGES,
   DEV_NOT_REMOVABLE_MESSAGES,
 } from "../i18n/messages";
+import { isCompletedStatus, resultReasonText } from "../lib/report";
 import { formatSize } from "../lib/format";
 
+const MODE_OPTIONS: { value: DeleteMode; label: string }[] = [
+  { value: "recycle", label: DELETE_DIALOG_MESSAGES.modes.recycle },
+  { value: "simulate", label: DELETE_DIALOG_MESSAGES.modes.simulate },
+  { value: "permanent", label: DELETE_DIALOG_MESSAGES.modes.permanent },
+];
+
 /**
- * Diálogo de confirmação transversal (P-04): instância única montada no App,
- * aberta de qualquer vista de limpeza. Fase confirming → deleting → done.
- * É o único caminho da app até ao `delete_items` com lista do utilizador —
- * a UI nunca apaga fora daqui (D-04).
+ * Diálogo de confirmação transversal (P-04, M0.1/M0.2): instância única
+ * montada no App. Modo predefinido Reciclagem; Permanente exige checkbox
+ * extra; Simular valida e mede sem mutar nada. Fase confirming → deleting → done.
  */
 export function DeleteDialog() {
   const {
     dialogOpen,
     contextTitle,
     phase,
+    mode,
+    permanentConfirmed,
     progress,
     results,
     closeDialog,
+    setMode,
+    setPermanentConfirmed,
     confirm,
   } = useDeletionPlan();
 
@@ -34,8 +44,6 @@ export function DeleteDialog() {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
 
-  // Abre: guarda o foco anterior e leva o foco ao Cancelar (foco inicial).
-  // Fecha: devolve o foco à vista de origem (acessibilidade, secção 5).
   useEffect(() => {
     if (!dialogOpen) return;
     previouslyFocused.current = document.activeElement as HTMLElement | null;
@@ -43,7 +51,6 @@ export function DeleteDialog() {
     return () => previouslyFocused.current?.focus();
   }, [dialogOpen]);
 
-  // ESC cancela (nunca durante a eliminação); clique fora cancela igual.
   useEffect(() => {
     if (!dialogOpen) return;
     function onKeyDown(event: KeyboardEvent) {
@@ -53,7 +60,6 @@ export function DeleteDialog() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [dialogOpen, phase, closeDialog]);
 
-  // Focus trap: Tab circula dentro do diálogo.
   useEffect(() => {
     if (!dialogOpen) return;
     function onTab(event: KeyboardEvent) {
@@ -113,9 +119,42 @@ export function DeleteDialog() {
 
   const deletedCount =
     results?.filter((r) => r.status === "deleted").length ?? 0;
+  const recycledCount =
+    results?.filter((r) => r.status === "recycled").length ?? 0;
+  const simulatedCount =
+    results?.filter((r) => r.status === "simulated").length ?? 0;
   const freedBytes =
     results?.reduce((total, r) => total + r.freedBytes, 0) ?? 0;
-  const failed = (results?.length ?? 0) - deletedCount;
+  const recycledBytes =
+    results
+      ?.filter((r) => r.status === "recycled")
+      .reduce((total, r) => total + r.sizeBytes, 0) ?? 0;
+  const simulatedBytes =
+    results
+      ?.filter((r) => r.status === "simulated")
+      .reduce((total, r) => total + r.sizeBytes, 0) ?? 0;
+  const failed = (results?.length ?? 0) - deletedCount - recycledCount - simulatedCount;
+  const failedResults = results?.filter((r) => !isCompletedStatus(r.status)) ?? [];
+  const explainedResults =
+    results?.filter((r) => r.reason && isCompletedStatus(r.status)) ?? [];
+  const uacDeclined =
+    results?.some((r) => r.reason === "elevationUacDeclined") ?? false;
+  const hasAdminSelected = checkedItems.some((item) => item.requiresAdmin);
+  const hasRegistrySelected = checkedItems.some((item) => item.registry);
+
+  const summarySuffix =
+    mode === "simulate"
+      ? DELETE_DIALOG_MESSAGES.simulateSummarySuffix
+      : mode === "permanent"
+        ? DELETE_DIALOG_MESSAGES.permanentSummarySuffix
+        : DELETE_DIALOG_MESSAGES.recycleSummarySuffix;
+
+  const confirmLabel =
+    mode === "simulate"
+      ? DELETE_DIALOG_MESSAGES.simulateButton(checkedItems.length)
+      : mode === "recycle"
+        ? DELETE_DIALOG_MESSAGES.recycleButton(checkedItems.length)
+        : DELETE_DIALOG_MESSAGES.confirmButton(checkedItems.length);
 
   return (
     <div
@@ -133,21 +172,69 @@ export function DeleteDialog() {
         {phase === "confirming" && (
           <>
             <h3>{contextTitle || DELETE_DIALOG_MESSAGES.defaultTitle}</h3>
+
+            <fieldset className="dialog-group dialog-mode">
+              <legend>{DELETE_DIALOG_MESSAGES.modeLabel}</legend>
+              <div className="mode-options">
+                {MODE_OPTIONS.map((option) => (
+                  <label key={option.value} className="mode-option">
+                    <input
+                      type="radio"
+                      name="delete-mode"
+                      value={option.value}
+                      checked={mode === option.value}
+                      onChange={() => setMode(option.value)}
+                    />{" "}
+                    <strong>{option.label}</strong>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
             <p className="dialog-summary" role="status" aria-live="polite">
               {DELETE_DIALOG_MESSAGES.summary(
                 checkedItems.length,
                 formatSize(checkedBytes),
-              )}
+              )}{" "}
+              {summarySuffix}
             </p>
 
-            <p className="fail">
-              {isDemo
-                ? "Demonstração: nenhum ficheiro real será apagado."
-                : "A eliminação é permanente e inclui todo o conteúdo das pastas selecionadas."}
-            </p>
-            {!isDemo && checkedItems.some(item => item.registry) && (
-              <p>Antes de remover cada chave, guardamos uma cópia em %LOCALAPPDATA%\Cleanarator\Registo. Sem cópia, a chave não será removida.</p>
+            {isDemo && <p className="dim">{DELETE_DIALOG_MESSAGES.demoNotice}</p>}
+
+            {!isDemo && mode === "recycle" && (
+              <p className="dim">{DELETE_DIALOG_MESSAGES.recycleNotice}</p>
             )}
+            {!isDemo && mode === "simulate" && (
+              <p className="dim">{DELETE_DIALOG_MESSAGES.simulateNote}</p>
+            )}
+            {hasRegistrySelected && (
+              <p className="dim">
+                {mode === "recycle"
+                  ? DELETE_DIALOG_MESSAGES.registryRecycleNote
+                  : DELETE_DIALOG_MESSAGES.registryBackupNote}
+              </p>
+            )}
+            {hasAdminSelected && mode !== "simulate" && (
+              <p className="admin-note" role="status">
+                {DELETE_DIALOG_MESSAGES.adminNote(
+                  checkedItems.filter((item) => item.requiresAdmin).length,
+                )}
+              </p>
+            )}
+
+            {mode === "permanent" && (
+              <p className="fail">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={permanentConfirmed}
+                    onChange={(e) => setPermanentConfirmed(e.target.checked)}
+                  />{" "}
+                  {DELETE_DIALOG_MESSAGES.permanentConfirmLabel}
+                </label>
+              </p>
+            )}
+
             {groups.map(([label, items]) => (
               <CategoryGroup key={label} label={label} items={items} />
             ))}
@@ -177,11 +264,14 @@ export function DeleteDialog() {
               </button>
               <button
                 type="button"
-                className="btn danger"
-                disabled={checkedItems.length === 0}
+                className={mode === "permanent" ? "btn danger" : "btn primary"}
+                disabled={
+                  checkedItems.length === 0 ||
+                  (mode === "permanent" && !permanentConfirmed)
+                }
                 onClick={() => void confirm()}
               >
-                {DELETE_DIALOG_MESSAGES.confirmButton(checkedItems.length)}
+                {confirmLabel}
               </button>
             </div>
           </>
@@ -203,24 +293,70 @@ export function DeleteDialog() {
             <p className="dialog-summary" role="status" aria-live="assertive">
               {DELETE_DIALOG_MESSAGES.reportFreed(formatSize(freedBytes))}
             </p>
-            <p>{DELETE_DIALOG_MESSAGES.reportSummary(deletedCount, failed)}</p>
+            {recycledCount > 0 && (
+              <>
+                <p className="ok">
+                  {DELETE_DIALOG_MESSAGES.recycledBytesLabel(
+                    formatSize(recycledBytes),
+                  )}
+                </p>
+                <p className="dim">{DELETE_DIALOG_MESSAGES.recycledSpaceNote}</p>
+              </>
+            )}
+            {simulatedCount > 0 && (
+              <>
+                <p className="dim">
+                  {DELETE_DIALOG_MESSAGES.simulatedBytesLabel(
+                    formatSize(simulatedBytes),
+                  )}
+                </p>
+                <p className="dim">{DELETE_DIALOG_MESSAGES.simulatedSpaceNote}</p>
+              </>
+            )}
+            {uacDeclined && (
+              <p className="fail" role="alert">
+                {DELETE_DIALOG_MESSAGES.uacDeclinedBanner}
+              </p>
+            )}
+            <p>
+              {DELETE_DIALOG_MESSAGES.reportSummaryMixed(
+                deletedCount,
+                recycledCount,
+                simulatedCount,
+                failed,
+              )}
+            </p>
+            {explainedResults.length > 0 && (
+              <section className="dialog-reasons">
+                <h4>{DELETE_DIALOG_MESSAGES.itemReasonsTitle}</h4>
+                <ul>
+                  {explainedResults.map((result) => (
+                    <li key={result.path}>
+                      <span className="path">{result.path}</span>
+                      <span className="dim">
+                        {" "}
+                        — {resultReasonText(result)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {failed > 0 && (
               <section className="dialog-nondeletable">
                 <h4>{DELETE_DIALOG_MESSAGES.reportFailedTitle}</h4>
                 <ul>
-                  {results
-                    .filter((result) => result.status !== "deleted")
-                    .map((result) => (
-                      <li key={result.path}>
-                        <span className="path">{result.path}</span>
-                        <span className="fail">
-                          {" "}
-                          —{" "}
-                          {result.detail ??
-                            DELETE_STATUS_MESSAGES[result.status]}
-                        </span>
-                      </li>
-                    ))}
+                  {failedResults.map((result) => (
+                    <li key={result.path}>
+                      <span className="path">{result.path}</span>
+                      <span className="fail">
+                        {" "}
+                        —{" "}
+                        {resultReasonText(result) ??
+                          DELETE_STATUS_MESSAGES[result.status]}
+                      </span>
+                    </li>
+                  ))}
                 </ul>
               </section>
             )}
@@ -236,9 +372,10 @@ export function DeleteDialog() {
   );
 }
 
-/** Motivo pelo qual um item não é apagável: o da remoção (ex.: volume
- * Docker) quando existir, ou o caminho protegido por omissão. */
 function nonDeletableReason(item: PlanItem): string {
+  if (item.excluded) {
+    return DELETE_DIALOG_MESSAGES.excludedReason;
+  }
   if (item.removal?.code === "notRemovable") {
     return DEV_NOT_REMOVABLE_MESSAGES[item.removal.reason];
   }
@@ -303,6 +440,12 @@ function ItemRow({ item }: { item: PlanItem }) {
         <span className="path">{item.path}</span>
         <span className="dim"> · {formatSize(item.sizeBytes)}</span>
       </label>
+      {item.requiresAdmin && (
+        <small className="dim admin-badge">
+          {" "}
+          · {DELETE_DIALOG_MESSAGES.adminBadge}
+        </small>
+      )}
     </li>
   );
 }

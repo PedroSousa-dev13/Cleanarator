@@ -649,6 +649,69 @@ dialog > * + *,
   border-radius: 9px;
   min-width: 0;
 }
+.dialog-group .mode-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.dialog-group .mode-option {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 0;
+}
+.admin-badge {
+  display: block;
+  margin-left: 26px;
+}
+.panel.settings .exclusion-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  max-width: 680px;
+  margin: 8px 0;
+}
+.panel.settings .exclusion-field label {
+  display: block;
+  padding: 0;
+}
+.exclusion-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.prog-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: contain;
+  flex: none;
+}
+.select-col {
+  width: 32px;
+  text-align: center;
+}
+.batch-results {
+  margin: 10px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+.snapshot-group {
+  margin-top: 10px;
+}
+.admin-note {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
 .dialog-nondeletable {
   color: var(--sub);
 }
@@ -896,10 +959,20 @@ input[type="checkbox"] {
   border-radius: 12px;
   overflow: hidden;
 }
-.treemap button {
+.treemap-tile {
   position: absolute;
   border: 2px solid var(--bg);
   border-radius: 9px;
+  color: #141b24;
+  overflow: hidden;
+}
+.treemap .treemap-open {
+  position: static;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
   color: #141b24;
   overflow: hidden;
   white-space: nowrap;
@@ -908,8 +981,35 @@ input[type="checkbox"] {
   font-size: 13px;
   text-align: left;
 }
-.treemap button:hover {
-  filter: brightness(1.1);
+.treemap-tile:hover .treemap-open {
+  filter: brightness(1.08);
+}
+.treemap-check {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: rgba(20, 27, 36, 0.82);
+  cursor: pointer;
+}
+.disk-row-item {
+  display: flex;
+  align-items: center;
+}
+.disk-row-item:has(input:checked) {
+  background: var(--tint);
+}
+.disk-row-item .disk-row {
+  flex: 1;
+}
+.disk-row-check {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 15px;
+  cursor: pointer;
 }
 .treemap b {
   display: block;
@@ -1474,5 +1574,154 @@ aside nav {
   }
   .ranking header strong {
     font-size: 14px;
+  }
+}
+
+/* M3 — impacto, idade e discos virtuais WSL/Docker */
+.dev-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex-basis: 100%;
+  order: 5;
+}
+.dev-chip {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--tint);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.dev-chip.neutral {
+  background: var(--hover);
+  color: var(--sub);
+}
+.dev-reason {
+  flex-basis: 100%;
+  order: 6;
+}
+.vhdx-list {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin-top: 15px;
+}
+.vhdx-disk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.vhdx-disk > svg {
+  color: var(--accent);
+}
+.vhdx-info {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.vhdx-info .path {
+  font-size: 12px;
+  color: var(--sub);
+}
+.vhdx-size {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.vhdx-done {
+  margin-top: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* M4 — backend, cache, tipos de ficheiro e comparação de scans */
+.disk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 12px;
+  font-size: 13px;
+}
+.type-rows {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+}
+.type-row {
+  display: grid;
+  grid-template-columns: 170px 90px minmax(60px, 1fr) 92px;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.type-count {
+  text-align: right;
+  font-size: 12px;
+}
+.type-row strong {
+  text-align: right;
+}
+.compare-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+.compare-controls label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--sub);
+  flex: 1 1 240px;
+}
+.compare-controls select {
+  width: 100%;
+}
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.compare-table th,
+.compare-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.compare-table th {
+  color: var(--sub);
+  font-weight: 600;
+}
+.compare-table td:not(:first-child) {
+  white-space: nowrap;
+}
+.compare-table .path {
+  max-width: 380px;
+  overflow-wrap: anywhere;
+}
+.delta-up {
+  color: var(--accent);
+}
+.delta-down {
+  color: var(--blue);
+}
+@media (max-width: 600px) {
+  .type-row {
+    grid-template-columns: 1fr auto;
+  }
+  .type-row meter {
+    display: none;
+  }
+  .vhdx-disk .btn {
+    width: 100%;
   }
 }

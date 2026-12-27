@@ -5,19 +5,15 @@ import { Screen } from "../components/Screen";
 import { useLastOperation } from "../state/lastOperation";
 import { DELETE_STATUS_MESSAGES, REPORT_MESSAGES } from "../i18n/messages";
 import { formatDateTime, formatSize } from "../lib/format";
-import { summarizeOperation, toExportPayload } from "../lib/report";
+import { resultReasonText, summarizeOperation, toExportPayload } from "../lib/report";
 import { isDemo, exportReportCsv, type ExportErrorCode } from "../api";
 
-/** Estado do botão de exportação: nada / a gravar / gravado / falhou. */
 type ExportState =
   | { kind: "idle" }
   | { kind: "saving" }
   | { kind: "done"; path: string }
   | { kind: "error"; code: ExportErrorCode };
 
-/** Vista Relatório (FR-15): a última operação de limpeza — espaço total
- * libertado, detalhe por categoria e falhas com motivo (nunca silenciadas).
- * Só leitura: nenhuma ação daqui apaga nada. */
 export function ReportScreen() {
   const { operation, history, select, storageError } = useLastOperation();
   const details = useCurrentView((s) => s.section === "items");
@@ -45,8 +41,8 @@ export function ReportScreen() {
         const data = toExportPayload(operation);
         const quote = (v: string | number | null) =>
           '"' + String(v ?? "").replace(/"/g, '""') + '"';
-        const rows = [
-          ["Categoria", "Caminho", "Estado", "Bytes", "Motivo"],
+        const rows: (string | number | null)[][] = [
+          [...REPORT_MESSAGES.exportCsvHeaders],
           ...data.items.map((item) => [
             item.category,
             item.path,
@@ -65,7 +61,7 @@ export function ReportScreen() {
           ),
         );
         const a = document.createElement("a");
-        a.download = "relatorio-cleanarator.csv";
+        a.download = REPORT_MESSAGES.exportFilename;
         a.href = url;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -74,10 +70,9 @@ export function ReportScreen() {
       }
       const path = await save({
         title: REPORT_MESSAGES.exportDialogTitle,
-        defaultPath: "relatorio-cleanarator.csv",
+        defaultPath: REPORT_MESSAGES.exportFilename,
         filters: [{ name: "CSV", extensions: ["csv"] }],
       });
-      // Cancelar o diálogo não é um erro: volta ao estado inicial.
       if (path === null) {
         setExportState({ kind: "idle" });
         return;
@@ -93,11 +88,11 @@ export function ReportScreen() {
     <Screen id="relatorio">
       {storageError && (
         <p className="fail" role="alert">
-          {storageError}
+          {REPORT_MESSAGES.storageError}
         </p>
       )}
       <select
-        aria-label="Operação"
+        aria-label={REPORT_MESSAGES.operationLabel}
         value={history.indexOf(operation)}
         onChange={(event) => {
           select(history[Number(event.target.value)]);
@@ -115,10 +110,10 @@ export function ReportScreen() {
           <table className="report">
             <thead>
               <tr>
-                <th>Categoria</th>
-                <th>Item</th>
-                <th>Estado</th>
-                <th>Libertado</th>
+                <th>{REPORT_MESSAGES.detailsColumns.category}</th>
+                <th>{REPORT_MESSAGES.detailsColumns.item}</th>
+                <th>{REPORT_MESSAGES.detailsColumns.status}</th>
+                <th>{REPORT_MESSAGES.detailsColumns.freed}</th>
               </tr>
             </thead>
             <tbody>
@@ -127,7 +122,8 @@ export function ReportScreen() {
                   <td>{item.category}</td>
                   <td className="path">{item.path}</td>
                   <td>
-                    {DELETE_STATUS_MESSAGES[item.status]} {item.detail}
+                    {DELETE_STATUS_MESSAGES[item.status]}{" "}
+                    {resultReasonText(item) ?? ""}
                   </td>
                   <td>{formatSize(item.freedBytes)}</td>
                 </tr>
@@ -145,21 +141,32 @@ export function ReportScreen() {
             <p className="report-freed">
               {uninstall
                 ? summary.failedCount
-                  ? "Desinstalação não confirmada"
-                  : "Desinstalação concluída"
+                  ? REPORT_MESSAGES.uninstallNotConfirmed
+                  : REPORT_MESSAGES.uninstallDone
                 : REPORT_MESSAGES.freed(formatSize(summary.freedBytes))}
             </p>
+            {summary.recycledCount > 0 && (
+              <p>{REPORT_MESSAGES.recycled(formatSize(summary.recycledBytes))}</p>
+            )}
+            {summary.simulatedCount > 0 && (
+              <p>{REPORT_MESSAGES.simulated(formatSize(summary.simulatedBytes))}</p>
+            )}
             {!uninstall && (
               <p>
-                {REPORT_MESSAGES.summary(
+                {REPORT_MESSAGES.outcomeSummary(
                   summary.deletedCount,
+                  summary.recycledCount,
+                  summary.simulatedCount,
                   summary.failedCount,
                 )}
               </p>
             )}
 
             {operation.items
-              .filter((item) => item.detail?.startsWith("Cópia: "))
+              .filter(
+                (item) =>
+                  item.reason === "registryBackupSaved" && item.detail,
+              )
               .map((item) => (
                 <p className="path" key={item.path}>
                   {item.path} — {item.detail}
@@ -208,6 +215,12 @@ export function ReportScreen() {
                         {REPORT_MESSAGES.categoryColumns.deleted}
                       </th>
                       <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.recycled}
+                      </th>
+                      <th scope="col">
+                        {REPORT_MESSAGES.categoryColumns.simulated}
+                      </th>
+                      <th scope="col">
                         {REPORT_MESSAGES.categoryColumns.failed}
                       </th>
                       <th scope="col">
@@ -220,6 +233,8 @@ export function ReportScreen() {
                       <tr key={group.category}>
                         <td>{group.category}</td>
                         <td>{group.deleted}</td>
+                        <td>{group.recycled}</td>
+                        <td>{group.simulated}</td>
                         <td className={group.failed > 0 ? "fail" : undefined}>
                           {group.failed}
                         </td>
@@ -236,7 +251,9 @@ export function ReportScreen() {
             <h3>{REPORT_MESSAGES.failuresTitle}</h3>
             {summary.failures.length === 0 ? (
               <p className="dim">
-                {uninstall ? "Sem falhas." : REPORT_MESSAGES.failuresNone}
+                {uninstall
+                  ? REPORT_MESSAGES.uninstallNoFailures
+                  : REPORT_MESSAGES.failuresNone}
               </p>
             ) : (
               <ul>
@@ -245,7 +262,9 @@ export function ReportScreen() {
                     <span className="path">{item.path}</span>
                     <span className="dim">
                       {" "}
-                      — {item.detail ?? DELETE_STATUS_MESSAGES[item.status]}
+                      —{" "}
+                      {resultReasonText(item) ??
+                        DELETE_STATUS_MESSAGES[item.status]}
                     </span>
                   </li>
                 ))}
