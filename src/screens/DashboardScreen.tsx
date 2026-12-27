@@ -1,249 +1,235 @@
-import { useMemo } from "react";
-import { Screen } from "../components/Screen";
-import { useDeletionPlan, useSystemCleanAnalysis } from "../state/cleanup";
-import { useDeveloperAnalysis } from "../state/developer";
-import { useResidualAnalysis } from "../state/residuals";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BrushCleaning,
+  PackageMinus,
+  SquareTerminal,
+  RefreshCw,
+  Sparkles,
+  HardDrive,
+  Clock3,
+} from "lucide-react";
+import { Wave } from "../components/Wave";
+import { useSystemCleanAnalysis } from "../state/cleanup";
 import { useLastOperation } from "../state/lastOperation";
 import { useCurrentView } from "../state/useCurrentView";
-import { DASHBOARD_MESSAGES } from "../i18n/messages";
-import { formatDateTime, formatSize } from "../lib/format";
-import {
-  sumDeveloperRecoverable,
-  sumResidualRecoverable,
-  sumSystemRecoverable,
-  type Recoverable,
-} from "../lib/dashboard";
+import { refresh, useWorkspace } from "../state/workspace";
+import { formatSize, formatCount, formatDateTime } from "../lib/format";
+import { summarizeOperation } from "../lib/report";
+import { VIEWS } from "../state/navigation";
 
-/** Vista Dashboard (FR-15): soma das análises mais recentes por categoria +
- * resumo da última operação. Só leitura — nenhuma ação daqui apaga nada; as
- * análises são as mesmas das vistas de limpeza (stores partilhadas, P-03). */
 export function DashboardScreen() {
-  const system = useSystemCleanAnalysis();
-  const developer = useDeveloperAnalysis();
-  const residuals = useResidualAnalysis();
-  const operation = useLastOperation((state) => state.operation);
-  const dialogOpen = useDeletionPlan((state) => state.dialogOpen);
-  const navigate = useCurrentView((state) => state.setCurrent);
-
-  const systemRecoverable = useMemo(
-    () => sumSystemRecoverable(system.reports),
-    [system.reports],
-  );
-  const developerRecoverable = useMemo(
-    () => sumDeveloperRecoverable(developer.report),
-    [developer.report],
-  );
-  const residualRecoverable = useMemo(
-    () => sumResidualRecoverable(residuals.items),
-    [residuals.items],
-  );
-  const total = systemRecoverable.bytes + developerRecoverable.bytes + residualRecoverable.bytes;
-
-  const anyAnalyzed =
-    system.status === "done" || developer.status === "done" || residuals.detected;
-  const allAnalyzed =
-    system.status === "done" && developer.status === "done" && residuals.detected;
-  const nothingRecoverable = allAnalyzed && total === 0;
-
-  const operationFreed = operation
-    ? operation.items.reduce(
-        (sum, item) => (item.status === "deleted" ? sum + item.freedBytes : sum),
-        0,
-      )
-    : 0;
-  const operationDeleted = operation
-    ? operation.items.filter((item) => item.status === "deleted").length
-    : 0;
-  const operationFailed = operation ? operation.items.length - operationDeleted : 0;
-
+  const { reports, status, analyzedAt } = useSystemCleanAnalysis();
+  const { disk, programs, error } = useWorkspace();
+  const navigate = useCurrentView((s) => s.setCurrent);
+  const { history, select } = useLastOperation();
+  const categories = reports.filter((r) => r.items.some((i) => !i.protected));
+  const total = categories
+    .flatMap((c) => c.items)
+    .reduce((a, x) => a + (x.protected ? 0 : x.sizeBytes), 0);
+  const files = categories.reduce((a, x) => a + x.fileCount, 0);
+  const [value, unit] = formatSize(total).split(" ");
+  const scanning = status === "analyzing";
+  const done = status === "done";
+  const used = disk ? disk.totalBytes - disk.freeBytes : 0;
+  const percent = disk ? Math.round((100 * used) / disk.totalBytes) : 0;
   return (
-    <Screen id="dashboard">
-      <p className="dim dash-intro">{DASHBOARD_MESSAGES.intro}</p>
-
-      {!anyAnalyzed ? (
-        <section className="panel empty dash-invite">
-          <strong>{DASHBOARD_MESSAGES.inviteTitle}. </strong>
-          {DASHBOARD_MESSAGES.inviteBody}
-        </section>
-      ) : (
-        <section className="panel dash-total" aria-live="polite">
-          <p className="dash-total-label">{DASHBOARD_MESSAGES.totalLabel}</p>
-          {nothingRecoverable ? (
-            <>
-              <p className="dash-total-value dash-nothing">{DASHBOARD_MESSAGES.nothingTitle}</p>
-              <p className="dim">
-                {DASHBOARD_MESSAGES.nothingBody}{" "}
-                {operation && DASHBOARD_MESSAGES.nothingWithOperation(formatSize(operationFreed))}
-              </p>
-            </>
-          ) : (
-            <p className="dash-total-value">{formatSize(total)}</p>
-          )}
-          <p className="dim dash-total-hint">{DASHBOARD_MESSAGES.totalHint}</p>
-          {operation ? (
-            <p className="dash-last-operation">
-              <span>
-                {DASHBOARD_MESSAGES.lastOperation(
-                  formatDateTime(operation.finishedAt),
-                  operation.source,
-                  formatSize(operationFreed),
-                  operationDeleted,
-                  operationFailed,
-                )}
-              </span>
-              <button type="button" className="btn" onClick={() => navigate("relatorio")}>
-                {DASHBOARD_MESSAGES.viewReport}
+    <div className="dashboard">
+      <section className="hero">
+        <Wave />
+        <div className="hero-content">
+          <div className="eyebrow">
+            <Sparkles />
+            Espaço recuperável
+          </div>
+          <div className="amount" aria-live="polite">
+            {done ? (
+              <>
+                {value} <span>{unit}</span>
+              </>
+            ) : scanning ? (
+              "A analisar…"
+            ) : (
+              "—"
+            )}
+          </div>
+          <p>
+            {done
+              ? `${formatCount(files)} ficheiros em ${categories.length} categorias${reports.some((x) => x.error) ? " · análise parcial" : ""}`
+              : status === "error"
+                ? "A análise falhou. Tenta novamente."
+                : "Análise de temporários e caches do sistema"}
+          </p>
+          <div className="actions">
+            {done && (
+              <button
+                className="btn primary"
+                onClick={() => navigate("sistema")}
+              >
+                <BrushCleaning />
+                Rever limpeza
               </button>
-            </p>
-          ) : (
-            <p className="dim">{DASHBOARD_MESSAGES.noOperations}</p>
-          )}
-        </section>
-      )}
-
-      <div className="clean-cards dash-cards">
-        {/* Limpeza do Sistema — análise da vista Limpeza do Sistema (Etapa 5). */}
-        <section className="panel clean-card">
-          <header>
-            <h3>{DASHBOARD_MESSAGES.systemTitle}</h3>
-            <p className="dim">{DASHBOARD_MESSAGES.systemHint}</p>
-          </header>
-          <CategoryBody
-            status={system.status}
-            busyText={DASHBOARD_MESSAGES.analyzingSystem}
-            recoverable={systemRecoverable}
-            analyzedAt={system.analyzedAt}
-            analyzedLabel={DASHBOARD_MESSAGES.analyzedAt}
-          />
-          <button
-            type="button"
-            className="btn"
-            disabled={system.status === "analyzing" || dialogOpen}
-            onClick={() => void system.analyze()}
-          >
-            {system.status === "done"
-              ? DASHBOARD_MESSAGES.reanalyzeButton
-              : DASHBOARD_MESSAGES.analyzeButton}
-          </button>
-        </section>
-
-        {/* Limpeza Developer — análise da vista Limpeza Developer (Etapa 6).
-            Sem pastas escolhidas, a app nunca analisa: o cartão liga à vista. */}
-        <section className="panel clean-card">
-          <header>
-            <h3>{DASHBOARD_MESSAGES.developerTitle}</h3>
-            <p className="dim">{DASHBOARD_MESSAGES.developerHint}</p>
-          </header>
-          {developer.roots.length === 0 ? (
-            <p className="dim dash-card-status">{DASHBOARD_MESSAGES.noRootsYet}</p>
-          ) : (
-            <CategoryBody
-              status={developer.status}
-              busyText={DASHBOARD_MESSAGES.analyzingDeveloper}
-              recoverable={developerRecoverable}
-              analyzedAt={null}
-              analyzedLabel={DASHBOARD_MESSAGES.analyzedAt}
-            />
-          )}
-          {developer.roots.length === 0 ? (
-            <button type="button" className="btn" onClick={() => navigate("developer")}>
-              {DASHBOARD_MESSAGES.chooseFolders}
-            </button>
-          ) : (
+            )}
             <button
-              type="button"
-              className="btn"
-              disabled={developer.status === "analyzing" || dialogOpen}
-              onClick={() => void developer.analyze()}
+              className={`btn ${done ? "" : "primary"}`}
+              disabled={scanning}
+              onClick={() => refresh()}
             >
-              {developer.status === "done"
-                ? DASHBOARD_MESSAGES.reanalyzeButton
-                : DASHBOARD_MESSAGES.analyzeButton}
+              <RefreshCw className={scanning ? "spin" : ""} />
+              {scanning
+                ? "A analisar…"
+                : done
+                  ? "Analisar novamente"
+                  : "Analisar sistema"}
             </button>
+          </div>
+        </div>
+      </section>
+      <div className="between section-title">
+        <h2>Ferramentas</h2>
+        {analyzedAt && (
+          <small>
+            <Clock3 />
+            Última análise:{" "}
+            {new Date(analyzedAt).toLocaleTimeString("pt-PT", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </small>
+        )}
+      </div>
+      <div className="cards">
+        {(
+          [
+            [
+              "programas",
+              error
+                ? "Gerir programas"
+                : `${programs.length} programas instalados`,
+              "Gerir programas",
+            ],
+            [
+              "sistema",
+              done
+                ? `${formatSize(total)} a recuperar`
+                : "Temporários e caches",
+              "Ver categorias",
+            ],
+            [
+              "disco",
+              disk ? `${formatSize(disk.freeBytes)} livres` : "Explorar pastas",
+              "Explorar disco",
+            ],
+            ["developer", "Caches e compilações", "Analisar caches"],
+          ] as const
+        ).map(([id, caption, action]) => (
+          <button
+            key={id}
+            className={`panel card ${id}`}
+            onClick={() => navigate(id)}
+          >
+            <img src={`/${id}.svg`} alt="" />
+            <h3>{VIEWS[id].label}</h3>
+            <p>{caption}</p>
+            <span>
+              {action}
+              <ArrowRight />
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="bottom">
+        <section className="panel storage">
+          <div className="between">
+            <h2>Armazenamento</h2>
+            <button
+              className="icon"
+              title="Explorar disco"
+              onClick={() => navigate("disco")}
+            >
+              <ArrowUpRight />
+            </button>
+          </div>
+          {disk ? (
+            <div className="drive">
+              <div className="ring">
+                <svg viewBox="0 0 120 120">
+                  <circle cx="60" cy="60" r="52" />
+                  <circle
+                    cx="60"
+                    cy="60"
+                    r="52"
+                    pathLength="100"
+                    strokeDasharray={`${percent} 100`}
+                  />
+                </svg>
+                <strong>{percent}%</strong>
+                <small>utilizado</small>
+              </div>
+              <div className="legend">
+                <b>
+                  <HardDrive />
+                  Disco local ({disk.root.slice(0, 2)})
+                </b>
+                <p>
+                  Utilizado <strong>{formatSize(used)}</strong>
+                </p>
+                <p>
+                  Livre <strong>{formatSize(disk.freeBytes)}</strong>
+                </p>
+                <p>
+                  Total <strong>{formatSize(disk.totalBytes)}</strong>
+                </p>
+              </div>
+            </div>
+          ) : (
+            <p className="dim">Capacidade indisponível.</p>
           )}
         </section>
-
-        {/* Resíduos de desinstalação (Etapa 4) — a detecção corre por programa
-            na vista Programas; o cartão mostra a última e liga lá. */}
-        <section className="panel clean-card">
-          <header>
-            <h3>{DASHBOARD_MESSAGES.residualsTitle}</h3>
-            <p className="dim">{DASHBOARD_MESSAGES.residualsHint}</p>
-          </header>
-          {residuals.detected && residuals.programName ? (
-            <>
-              <p>{DASHBOARD_MESSAGES.residualFor(residuals.programName)}</p>
-              <p>
-                {DASHBOARD_MESSAGES.itemsSummary(
-                  residualRecoverable.count,
-                  formatSize(residualRecoverable.bytes),
-                )}
-              </p>
-              {residuals.detectedAt && (
-                <p className="dim dash-card-time">
-                  {DASHBOARD_MESSAGES.detectedAt(formatDateTime(residuals.detectedAt))}
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="dim dash-card-status">{DASHBOARD_MESSAGES.noResidualDetection}</p>
+        <section className="panel activity">
+          <div className="between">
+            <h2>Atividade recente</h2>
+            <button className="text" onClick={() => navigate("relatorio")}>
+              Ver tudo <ArrowRight />
+            </button>
+          </div>
+          {!history.length && (
+            <p className="dim">Ainda não há operações nesta sessão.</p>
           )}
-          <button type="button" className="btn" onClick={() => navigate("programas")}>
-            {DASHBOARD_MESSAGES.findResiduals}
-          </button>
+          {history.slice(0, 3).map((op) => {
+            const summary = summarizeOperation(op)!;
+            const uninstall = op.source.startsWith("Desinstala");
+            const Icon = uninstall
+              ? PackageMinus
+              : op.source.includes("Developer")
+                ? SquareTerminal
+                : BrushCleaning;
+            return (
+              <button
+                className="recent"
+                key={op.finishedAt}
+                onClick={() => {
+                  select(op);
+                  navigate("relatorio");
+                }}
+              >
+                <Icon />
+                <div>
+                  {op.source}
+                  <small>{formatDateTime(op.finishedAt)}</small>
+                </div>
+                <strong>
+                  {summary.failedCount
+                    ? "Com falhas"
+                    : uninstall
+                      ? "Concluída"
+                      : formatSize(summary.freedBytes)}
+                </strong>
+              </button>
+            );
+          })}
         </section>
       </div>
-    </Screen>
+    </div>
   );
 }
-
-/** Corpo de um cartão de análise: estado (sem análise / em curso / erro /
- * resultado) com progresso em `aria-live` — o estado nunca só por cor. */
-function CategoryBody({
-  status,
-  busyText,
-  recoverable,
-  analyzedAt,
-  analyzedLabel,
-}: {
-  status: "idle" | "analyzing" | "done" | "error";
-  busyText: string;
-  recoverable: Recoverable;
-  analyzedAt: number | null;
-  analyzedLabel: (when: string) => string;
-}) {
-  if (status === "analyzing") {
-    return (
-      <p role="status" aria-live="polite" className="dim dash-card-status">
-        {busyText}
-      </p>
-    );
-  }
-  if (status === "error") {
-    return (
-      <p role="alert" className="fail dash-card-status">
-        {DASHBOARD_MESSAGES.analyzeError}
-      </p>
-    );
-  }
-  if (status !== "done") {
-    return <p className="dim dash-card-status">{DASHBOARD_MESSAGES.notAnalyzed}</p>;
-  }
-  return (
-    <>
-      {recoverable.count === 0 ? (
-        <p className="dim dash-card-status">{DASHBOARD_MESSAGES.nothingInCategory}</p>
-      ) : (
-        <p>
-          {DASHBOARD_MESSAGES.itemsSummary(recoverable.count, formatSize(recoverable.bytes))}
-        </p>
-      )}
-      {analyzedAt && (
-        <p className="dim dash-card-time">
-          {analyzedLabel(formatDateTime(analyzedAt))}
-        </p>
-      )}
-    </>
-  );
-}
-

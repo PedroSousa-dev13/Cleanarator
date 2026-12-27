@@ -31,7 +31,7 @@ export function sumDeveloperRecoverable(report: DeveloperScanReport | null): Rec
   if (!report) return { count: 0, bytes: 0 };
   const artifacts = [
     ...report.roots.flatMap((root) => root.artifacts),
-    ...report.docker.danglingImages,
+    ...(report.docker?.danglingImages ?? []),
   ];
   let count = 0;
   let bytes = 0;

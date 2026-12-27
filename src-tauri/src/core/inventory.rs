@@ -14,6 +14,7 @@ pub struct InstalledProgram {
     pub name: String,
     pub publisher: Option<String>,
     pub version: Option<String>,
+    pub size_bytes: Option<u64>,
     /// ISO `YYYY-MM-DD`, quando o registo tiver data legível.
     pub install_date: Option<String>,
     /// Comando oficial de desinstalação — lido já para a etapa 4.
@@ -28,6 +29,7 @@ pub struct RawEntry {
     pub display_name: Option<String>,
     pub publisher: Option<String>,
     pub version: Option<String>,
+    pub size_bytes: Option<u64>,
     pub install_date: Option<String>,
     pub system_component: bool,
     pub uninstall_string: Option<String>,
@@ -92,6 +94,7 @@ fn read_entry(key: &RegKey) -> RawEntry {
         display_name: text("DisplayName"),
         publisher: text("Publisher"),
         version: text("DisplayVersion"),
+        size_bytes: key.get_value::<u32, _>("EstimatedSize").ok().map(|kb| u64::from(kb) * 1024),
         install_date: text("InstallDate"),
         system_component: key.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1,
         uninstall_string: text("UninstallString"),
@@ -108,6 +111,7 @@ pub fn entry_to_program(raw: &RawEntry) -> Option<InstalledProgram> {
     }
     Some(InstalledProgram {
         name,
+        size_bytes: raw.size_bytes,
         publisher: clean(raw.publisher.as_deref()),
         version: clean(raw.version.as_deref()),
         install_date: normalize_install_date(raw.install_date.as_deref()),
@@ -183,6 +187,7 @@ mod tests {
             publisher: Some("BleachBit".into()),
             version: Some("6.0.6".into()),
             install_date: Some("20261217".into()),
+            size_bytes: Some(4096),
             system_component: false,
             uninstall_string: Some(r"C:\Program Files\BleachBit\unins000.exe".into()),
             quiet_uninstall_string: None,
@@ -190,6 +195,7 @@ mod tests {
 
         let program = entry_to_program(&raw).unwrap();
         assert_eq!(program.name, "BleachBit");
+        assert_eq!(program.size_bytes, Some(4096));
         assert_eq!(program.publisher.as_deref(), Some("BleachBit"));
         assert_eq!(program.version.as_deref(), Some("6.0.6"));
         assert_eq!(program.install_date.as_deref(), Some("2026-12-17"));
@@ -272,6 +278,7 @@ mod tests {
                 publisher: Some("Editora de Teste".into()),
                 version: Some("1.0.0".into()),
                 install_date: Some("20260320".into()),
+                size_bytes: None,
                 system_component: false,
                 uninstall_string: Some("unins000.exe".into()),
                 quiet_uninstall_string: None,

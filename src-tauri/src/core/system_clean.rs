@@ -98,12 +98,22 @@ fn browser_cache_dirs(local_appdata: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for browser in BROWSERS {
         let user_data = local_appdata.join(browser);
+        if crate::core::scan::plain_metadata(&user_data).is_err() { continue; }
         for profile in profile_dirs(&user_data) {
             for cache in ["Cache", "Code Cache"] {
                 let dir = user_data.join(&profile).join(cache);
-                if dir.is_dir() {
+                if crate::core::scan::plain_metadata(&dir).is_ok_and(|m| m.is_dir()) {
                     dirs.push(dir);
                 }
+            }
+        }
+    }
+    let profiles = local_appdata.join(r"Mozilla\Firefox\Profiles");
+    if crate::core::scan::plain_metadata(&profiles).is_ok() {
+        if let Ok(entries) = fs::read_dir(profiles) {
+            for profile in entries.flatten() {
+                let cache = profile.path().join(r"cache2\entries");
+                if crate::core::scan::plain_metadata(&cache).is_ok() { dirs.push(cache); }
             }
         }
     }
@@ -163,7 +173,7 @@ fn analyze_paths<'a>(
 fn analyze_recycle_bins(roots: &[PathBuf], blocklist: &Blocklist) -> CategoryReport {
     let mut report = CategoryReport::empty(CleanCategoryId::RecycleBin);
     for root in roots {
-        if !root.exists() {
+        if crate::core::scan::plain_metadata(root).is_err() {
             continue; // lixeira inexistente/inacessível de raiz: tratada como vazia
         }
         match fs::read_dir(root) {
@@ -232,6 +242,7 @@ fn count_files(path: &Path) -> u64 {
         Ok(meta) => meta,
         Err(_) => return 0,
     };
+    if crate::core::scan::is_link(&meta) { return 0; }
     if !meta.is_dir() {
         return 1;
     }

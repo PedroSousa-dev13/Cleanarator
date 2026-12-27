@@ -1,59 +1,76 @@
-// Estado da vertente developer (P-03): as pastas raiz escolhidas pelo
-// utilizador e o cache da última análise. A seleção e o diálogo de
-// confirmação vivem na store partilhada `cleanup.ts` — aqui só há análise.
-
 import { create } from "zustand";
-import { analyzeDeveloperCaches, type DeveloperScanReport } from "../api";
+import {
+  analyzeDeveloperCaches,
+  analyzeGlobalCaches,
+  analyzeDocker,
+  type DeveloperScanReport,
+} from "../api";
 
-export type DeveloperStatus = "idle" | "analyzing" | "done" | "error";
-
-interface DeveloperAnalysisState {
-  /** Pastas raiz escolhidas — as únicas que são varridas (FR-08). */
-  roots: string[];
-  status: DeveloperStatus;
+export type DevMode = "tools" | "projects" | "docker";
+type Analysis = {
+  status: "idle" | "analyzing" | "done" | "error";
   report: DeveloperScanReport | null;
+};
+interface DeveloperAnalysisState {
+  roots: string[];
+  scans: Record<DevMode, Analysis>;
   addRoots: (paths: string[]) => void;
   removeRoot: (path: string) => void;
-  analyze: () => Promise<void>;
+  analyze: (mode: DevMode) => Promise<void>;
 }
+const idle: Analysis = { status: "idle", report: null };
+const normalized = (path: string) =>
+  path.toLowerCase().replace(/[/]/g, "\\").replace(/\\+$/, "") + "\\";
 
-export const useDeveloperAnalysis = create<DeveloperAnalysisState>()((set, get) => ({
-  roots: [],
-  status: "idle",
-  report: null,
-
-  addRoots: (paths) =>
-    set((state) => {
-      const roots = [...state.roots];
+export const useDeveloperAnalysis = create<DeveloperAnalysisState>()((
+  set,
+  get,
+) => {
+  function update(mode: DevMode, analysis: Analysis) {
+    set((s) => ({ scans: { ...s.scans, [mode]: analysis } }));
+  }
+  function changeRoots(roots: string[]) {
+    if (get().scans.projects.status === "analyzing") return;
+    set((s) => ({ roots, scans: { ...s.scans, projects: idle } }));
+  }
+  return {
+    roots: [],
+    scans: { tools: idle, projects: idle, docker: idle },
+    addRoots(paths) {
+      let roots = get().roots;
       for (const path of paths) {
-        const trimmed = path.trim();
-        if (!trimmed) continue;
-        // Caminhos do Windows são insensíveis a maiúsculas: dedupe por isso.
-        if (!roots.some((root) => root.toLowerCase() === trimmed.toLowerCase())) {
-          roots.push(trimmed);
-        }
+        if (
+          !path.trim() ||
+          roots.some((root) => normalized(path).startsWith(normalized(root)))
+        )
+          continue;
+        roots = roots.filter(
+          (root) => !normalized(root).startsWith(normalized(path)),
+        );
+        roots.push(path);
       }
-      // Mudar as pastas invalida a análise anterior: estado volta a "idle".
-      return { roots, status: "idle", report: null };
-    }),
-
-  removeRoot: (path) =>
-    set((state) => ({
-      roots: state.roots.filter((root) => root !== path),
-      status: "idle",
-      report: null,
-    })),
-
-  analyze: async () => {
-    const roots = get().roots;
-    // Sem pastas escolhidas, nunca se analisa — nem o disco inteiro por defeito.
-    if (roots.length === 0) return;
-    set({ status: "analyzing" });
-    try {
-      const report = await analyzeDeveloperCaches(roots);
-      set({ status: "done", report });
-    } catch {
-      set({ status: "error" });
-    }
-  },
-}));
+      if (roots !== get().roots) changeRoots(roots);
+    },
+    removeRoot: (path) =>
+      changeRoots(get().roots.filter((root) => root !== path)),
+    async analyze(mode) {
+      const { roots, scans } = get();
+      if (
+        scans[mode].status === "analyzing" ||
+        (mode === "projects" && !roots.length)
+      )
+        return;
+      update(mode, { status: "analyzing", report: null });
+      try {
+        const report = await (mode === "tools"
+          ? analyzeGlobalCaches()
+          : mode === "docker"
+            ? analyzeDocker()
+            : analyzeDeveloperCaches(roots));
+        update(mode, { status: "done", report });
+      } catch {
+        update(mode, { status: "error", report: null });
+      }
+    },
+  };
+});

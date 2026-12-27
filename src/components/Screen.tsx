@@ -1,18 +1,28 @@
 import type { ReactNode } from "react";
 import { VIEWS, type ViewId } from "../state/navigation";
+import { useCurrentView } from "../state/useCurrentView";
 
-type Props = {
-  id: ViewId;
-  children?: ReactNode;
-};
-
-export function Screen({ id, children }: Props) {
+export function Screen({ id, children }: { id: ViewId; children: ReactNode }) {
+  const { section, setCurrent } = useCurrentView();
   const view = VIEWS[id];
   return (
     <section className="screen">
-      <h2>{view.label}</h2>
-      <p className="lede">{view.lede}</p>
-      {children ?? <div className="panel empty">{view.empty}</div>}
+      <nav className="subnav" aria-label={view.label}>
+        {view.sections.map(({ id: key, icon: Icon, label }) => (
+          <button
+            key={key}
+            aria-current={section === key ? "page" : undefined}
+            onClick={() => setCurrent(id, key)}
+          >
+            <Icon />
+            {label}
+          </button>
+        ))}
+      </nav>
+      <p className="lede">
+        {view.sections.find((item) => item.id === section)?.hint}
+      </p>
+      {children}
     </section>
   );
 }

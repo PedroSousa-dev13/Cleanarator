@@ -27,10 +27,29 @@ pub enum ScanError {
     Io,
 }
 
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT (includes junctions)
+}
+
+pub fn plain_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
+    let mut current = std::path::PathBuf::new();
+    for component in path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        current.push(component);
+        if current.is_absolute() && is_link(&fs::symlink_metadata(&current)?) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    fs::symlink_metadata(path)
+}
+
 /// Lista os itens imediatos de `path` com metadados úteis, sem apagar nada.
 /// Entradas ilegíveis são ignoradas — a varredura não falha por um item.
 pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
-    let meta = fs::metadata(path).map_err(map_scan_error)?;
+    let meta = plain_metadata(path).map_err(map_scan_error)?;
     if !meta.is_dir() {
         return Err(ScanError::NotADirectory);
     }
@@ -39,7 +58,9 @@ pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
     for entry in fs::read_dir(path).map_err(map_scan_error)? {
         let Ok(entry) = entry else { continue };
         let child = entry.path();
-        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let Ok(meta) = entry.metadata() else { continue };
+        if is_link(&meta) || child.to_str().is_none() { continue; }
+        let is_dir = meta.is_dir();
         let kind = if is_dir { ItemKind::Directory } else { ItemKind::File };
         items.push(ScannedItem {
             path: child.to_string_lossy().into_owned(),
@@ -64,17 +85,19 @@ fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
-            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            let Ok(meta) = entry.metadata() else { continue };
+            if is_link(&meta) { continue; }
+            if meta.is_dir() {
                 total += dir_size(&entry.path());
             } else {
-                total += fs::metadata(entry.path()).map(|m| m.len()).unwrap_or(0);
+                total += meta.len();
             }
         }
     }
     total
 }
 
-fn map_scan_error(err: std::io::Error) -> ScanError {
+pub(crate) fn map_scan_error(err: std::io::Error) -> ScanError {
     match err.kind() {
         std::io::ErrorKind::NotFound => ScanError::NotFound,
         std::io::ErrorKind::PermissionDenied => ScanError::AccessDenied,
