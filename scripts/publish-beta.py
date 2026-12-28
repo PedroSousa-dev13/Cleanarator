@@ -44,7 +44,8 @@ def main():
         '- Análise de disco mais rápida (paralela com cache incremental e backend MFT NTFS quando disponível), tipos de ficheiro, comparação de varrimentos e limpeza selecionada diretamente no mapa de disco.\n'
         '- Limpeza por aplicação: pastas de cache conhecidas com risco/idade, aviso de executáveis em execução (só listagem) e remoção pelo diálogo confirmado.\n'
         '- Limpeza agendada opcional no Programador de Tarefas do Windows (sem elevação, categorias seguras e relatório JSON).\n'
-        '- Ponto de restauro opcional antes de operações grandes e desinstalações em lote (num único UAC, com estado tipado quando a Proteção do Sistema está desativada).\n\n'
+        '- Ponto de restauro opcional antes de operações grandes e desinstalações em lote (num único UAC, com estado tipado quando a Proteção do Sistema está desativada).\n'
+        '- Remoção acelerada em lotes grandes: Reciclagem por lotes com um único `IFileOperation` e remoção Permanente em paralelo, mantendo todas as validações de segurança no Rust.\n\n'
         'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
     )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',
