@@ -8,6 +8,7 @@ pub mod elevation;
 pub mod inventory;
 pub mod report;
 pub mod scan;
+pub mod scheduler;
 pub mod settings;
 pub mod system_clean;
 pub mod uninstall;

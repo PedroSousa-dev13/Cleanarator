@@ -210,6 +210,12 @@ export const VIEWS = {
         label: "Exclusões",
         hint: "Protege pastas, ficheiros ou chaves de registo que nunca devem ser removidos.",
       },
+      {
+        id: "schedule",
+        icon: CalendarDays,
+        label: "Agendamento",
+        hint: "Programa uma limpeza automática segura (opt-in) e consulta o último relatório.",
+      },
     ],
   },
 } as const;

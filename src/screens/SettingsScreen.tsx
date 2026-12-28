@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { isDemo, exportDiagnostics } from "../api";
+import { isDemo, exportDiagnostics, getScheduleInfo, runScheduleNow, saveSchedule } from "../api";
+import type { ScheduleCategory, ScheduleInfo, ScheduleProfile } from "../api";
 import { Screen } from "../components/Screen";
 import { useCurrentView } from "../state/useCurrentView";
-import { useSettings } from "../state/settings";
+import { useSettings, DEFAULT_SCHEDULE } from "../state/settings";
 import { useWorkspace } from "../state/workspace";
 import { useLastOperation } from "../state/lastOperation";
 import { useSystemCleanAnalysis } from "../state/cleanup";
@@ -11,8 +12,10 @@ import {
   APP_MESSAGES,
   DIAGNOSTICS_MESSAGES,
   REPORT_MESSAGES,
+  SCHEDULE_MESSAGES,
   SETTINGS_MESSAGES,
 } from "../i18n/messages";
+function formatBytes(bytes: number): string { if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'; const u=['B','KB','MB','GB','TB']; let v=bytes,i=0; while(v>=1024&&i<u.length-1){v/=1024;i++;} return `${v.toFixed(i===0?0:1)} ${u[i]}`; }
 
 const HIVE_ALIASES: Record<string, string> = {
   hkey_current_user: "hkcu",
@@ -61,6 +64,85 @@ export function SettingsScreen() {
   const [exportState, setExportState] = useState<
     { kind: "idle" } | { kind: "saving" } | { kind: "done"; text: string } | { kind: "error" }
   >({ kind: "idle" });
+
+  const [scheduleInfo, setScheduleInfo] = useState<ScheduleInfo | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleProfile>(DEFAULT_SCHEDULE);
+  const [scheduleBusy, setScheduleBusy] = useState<"save" | "run" | null>(null);
+  const [scheduleMsg, setScheduleMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (section !== "schedule") return;
+    let cancelled = false;
+    void getScheduleInfo().then((info) => {
+      if (cancelled) return;
+      setScheduleInfo(info);
+      setScheduleDraft(info.profile);
+    }).catch(() => {
+      if (!cancelled) setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.saveError });
+    });
+    return () => { cancelled = true; };
+  }, [section]);
+
+  function updateSchedule<K extends keyof ScheduleProfile>(key: K, value: ScheduleProfile[K]) {
+    setScheduleDraft((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function toggleScheduleCategory(category: ScheduleCategory) {
+    setScheduleDraft((prev) => {
+      const has = prev.categories.includes(category);
+      const categories = has ? prev.categories.filter((c) => c !== category) : [...prev.categories, category];
+      return { ...prev, categories: categories.length > 0 ? categories : prev.categories };
+    });
+  }
+
+  async function handleSaveSchedule(event: FormEvent) {
+    event.preventDefault();
+    setScheduleBusy("save");
+    setScheduleMsg(null);
+    try {
+      const res = await saveSchedule(scheduleDraft);
+      setScheduleDraft(res.profile);
+      setScheduleInfo((prev) => ({
+        profile: res.profile,
+        taskName: prev?.taskName ?? "CleanaratorAutoCleanup",
+        taskRegistered: res.taskRegistered,
+        nextRunAtMs: prev?.nextRunAtMs ?? null,
+        lastReport: prev?.lastReport ?? null,
+      }));
+      if (res.error) {
+        setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.errorCodes[res.error] ?? SCHEDULE_MESSAGES.saveError });
+      } else {
+        // keep global settings store in sync so other saves don't overwrite schedule
+        useSettings.setState((s) => ({ settings: { ...s.settings, schedule: res.profile } }));
+        setScheduleMsg({ kind: "ok", text: res.profile.enabled ? SCHEDULE_MESSAGES.saved : SCHEDULE_MESSAGES.removed });
+        const fresh = await getScheduleInfo().catch(() => null);
+        if (fresh) { setScheduleInfo(fresh); setScheduleDraft(fresh.profile); useSettings.setState((s) => ({ settings: { ...s.settings, schedule: fresh.profile } })); }
+      }
+    } catch {
+      setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.saveError });
+    } finally {
+      setScheduleBusy(null);
+    }
+  }
+
+  async function handleRunScheduleNow() {
+    setScheduleBusy("run");
+    setScheduleMsg(null);
+    try {
+      const res = await runScheduleNow();
+      if (res.status === "completed") {
+        setScheduleMsg({ kind: "ok", text: SCHEDULE_MESSAGES.runNowDone });
+        const fresh = await getScheduleInfo().catch(() => null);
+        if (fresh) { setScheduleInfo(fresh); setScheduleDraft(fresh.profile); }
+      } else {
+        setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.statusLabels[res.status] ?? SCHEDULE_MESSAGES.runNowError });
+      }
+    } catch {
+      setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.runNowError });
+    } finally {
+      setScheduleBusy(null);
+    }
+  }
 
   function handleRetentionChange(checked: boolean) {
     if (
@@ -298,6 +380,136 @@ export function SettingsScreen() {
 
             <p className="dim">{SETTINGS_MESSAGES.exclusionsEffectNote}</p>
           </>
+        )}
+
+        {section === "schedule" && (
+          <form onSubmit={(e) => void handleSaveSchedule(e)}>
+            <h3>{SCHEDULE_MESSAGES.title}</h3>
+            <p className="dim">{SCHEDULE_MESSAGES.intro}</p>
+            <p className="dim">{SCHEDULE_MESSAGES.neverDeletesWithoutOptIn}</p>
+
+            <label>
+              {SCHEDULE_MESSAGES.enabledLabel}
+              <input
+                type="checkbox"
+                checked={scheduleDraft.enabled}
+                onChange={(e) => updateSchedule("enabled", e.target.checked)}
+              />
+            </label>
+            <p className="dim">{SCHEDULE_MESSAGES.enabledHint}</p>
+
+            <label>
+              {SCHEDULE_MESSAGES.frequencyLabel}
+              <select
+                value={scheduleDraft.frequency}
+                onChange={(e) => updateSchedule("frequency", e.target.value as ScheduleProfile["frequency"])}
+              >
+                <option value="daily">{SCHEDULE_MESSAGES.frequencyDaily}</option>
+                <option value="weekly">{SCHEDULE_MESSAGES.frequencyWeekly}</option>
+              </select>
+            </label>
+
+            {scheduleDraft.frequency === "weekly" && (
+              <label>
+                {SCHEDULE_MESSAGES.weekdayLabel}
+                <select
+                  value={scheduleDraft.weekday ?? "mon"}
+                  onChange={(e) => updateSchedule("weekday", e.target.value as ScheduleProfile["weekday"])}
+                >
+                  {(["mon","tue","wed","thu","fri","sat","sun"] as const).map((day) => (
+                    <option key={day} value={day}>{SCHEDULE_MESSAGES.weekdays[day]}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label>
+              {SCHEDULE_MESSAGES.timeLabel}
+              <input
+                type="time"
+                value={scheduleDraft.time}
+                onChange={(e) => updateSchedule("time", e.target.value)}
+              />
+            </label>
+            <p className="dim">{SCHEDULE_MESSAGES.timeHint}</p>
+
+            <fieldset className="panel report-categories">
+              <legend>{SCHEDULE_MESSAGES.categoriesLabel}</legend>
+              <p className="dim">{SCHEDULE_MESSAGES.categoryHint}</p>
+              {(["userTemp", "browserCache", "recycleBin"] as ScheduleCategory[]).map((cat) => (
+                <label key={cat}>
+                  {SCHEDULE_MESSAGES.categoryLabels[cat]}
+                  <input
+                    type="checkbox"
+                    checked={scheduleDraft.categories.includes(cat)}
+                    onChange={() => toggleScheduleCategory(cat)}
+                  />
+                </label>
+              ))}
+            </fieldset>
+
+            <label>
+              {SCHEDULE_MESSAGES.modeLabel}
+              <select
+                value={scheduleDraft.deleteMode}
+                onChange={(e) => updateSchedule("deleteMode", e.target.value as ScheduleProfile["deleteMode"])}
+              >
+                <option value="recycle">{SCHEDULE_MESSAGES.modeRecycle}</option>
+                <option value="permanent">{SCHEDULE_MESSAGES.modePermanent}</option>
+              </select>
+            </label>
+            <p className="dim">{SCHEDULE_MESSAGES.modeHint}</p>
+
+            <div className="actions">
+              <button type="submit" className="btn primary" disabled={scheduleBusy !== null}>
+                {scheduleBusy === "save" ? SCHEDULE_MESSAGES.saving : SCHEDULE_MESSAGES.saveButton}
+              </button>
+              <button type="button" className="btn" disabled={scheduleBusy !== null} onClick={() => void handleRunScheduleNow()}>
+                {scheduleBusy === "run" ? SCHEDULE_MESSAGES.runningNow : SCHEDULE_MESSAGES.runNowButton}
+              </button>
+            </div>
+
+            {scheduleMsg && (
+              <p role={scheduleMsg.kind === "err" ? "alert" : "status"} className={scheduleMsg.kind === "err" ? "fail" : "ok"}>
+                {scheduleMsg.text}
+              </p>
+            )}
+
+            <section className="panel report-categories" aria-live="polite">
+              <h3>{SCHEDULE_MESSAGES.statusTitle}</h3>
+              <p className="dim">{scheduleInfo?.taskRegistered ? SCHEDULE_MESSAGES.taskRegistered : SCHEDULE_MESSAGES.taskNotRegistered}</p>
+              <p className="dim">
+                {SCHEDULE_MESSAGES.nextRunLabel}: {scheduleInfo?.nextRunAtMs ? new Date(scheduleInfo.nextRunAtMs).toLocaleString("pt-PT") : SCHEDULE_MESSAGES.nextRunUnknown}
+              </p>
+            </section>
+
+            <section className="panel report-categories" aria-live="polite">
+              <h3>{SCHEDULE_MESSAGES.lastReportTitle}</h3>
+              {!scheduleInfo?.lastReport ? (
+                <p className="dim">{SCHEDULE_MESSAGES.noLastReport}</p>
+              ) : (
+                <>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportAt(new Date(scheduleInfo.lastReport.finishedAtMs).toLocaleString("pt-PT"))}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportPath(scheduleInfo.lastReport.reportPath)}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportItems(scheduleInfo.lastReport.itemCount)}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportDeleted(scheduleInfo.lastReport.deletedCount)} ? {SCHEDULE_MESSAGES.reportRecycled(scheduleInfo.lastReport.recycledCount)} ? {SCHEDULE_MESSAGES.reportProtected(scheduleInfo.lastReport.protectedCount)}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportFreed(formatBytes(scheduleInfo.lastReport.freedBytes))}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportMoved(formatBytes(scheduleInfo.lastReport.movedBytes))}</p>
+                  <p className={scheduleInfo.lastReport.failedCount > 0 ? "fail" : "dim"}>{SCHEDULE_MESSAGES.reportFailures(scheduleInfo.lastReport.failedCount)}</p>
+                  {scheduleInfo.lastReport.failures.length > 0 && (
+                    <details>
+                      <summary>{SCHEDULE_MESSAGES.failuresTitle}</summary>
+                      <ul className="list">
+                        {scheduleInfo.lastReport.failures.map((f) => (
+                          <li key={`${f.path}-${f.status}`}>{f.path} ? {f.status}{f.reason ? ` (${f.reason})` : ""}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </>
+              )}
+            </section>
+          </form>
         )}
       </div>
     </Screen>

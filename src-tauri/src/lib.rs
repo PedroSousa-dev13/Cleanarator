@@ -1,25 +1,31 @@
-mod commands;
+﻿mod commands;
 mod core;
 
 /// Ponto de entrada headless do worker elevado (M0.1): quando a linha de
-/// comando contém `--elevated-job <ficheiro>`, executa o job sem Tauri/WebView
-/// e devolve o código de saída a usar em `std::process::exit`.
+/// comando contÃ©m `--elevated-job <ficheiro>`, executa o job sem Tauri/WebView
+/// e devolve o cÃ³digo de saÃ­da a usar em `std::process::exit`.
 pub fn run_elevated_worker_cli_from_env() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     core::elevation::parse_worker_cli(&args)
 }
 
-/// M3.1: worker headless de compactação de vhdx (`--compact-vhdx <ficheiro>`).
+/// M3.1: worker headless de compactaÃ§Ã£o de vhdx (`--compact-vhdx <ficheiro>`).
 pub fn run_compact_worker_cli_from_env() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     core::vhdx::parse_compact_worker_cli(&args)
+}
+
+/// M5.2: worker headless da limpeza agendada (`--auto --profile <id>`).
+pub fn run_auto_worker_cli_from_env() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    core::scheduler::parse_auto_worker_cli(&args)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        // Diálogo nativo de escolha de pasta (FR-08, vertente developer).
+        // DiÃ¡logo nativo de escolha de pasta (FR-08, vertente developer).
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::app_cleanup::analyze_app_cleanup,
@@ -45,6 +51,10 @@ pub fn run() {
             commands::elevation::run_elevated_delete,
             commands::inventory::list_installed_programs,
             commands::report::export_report_csv,
+            commands::scheduler::get_schedule_info,
+            commands::scheduler::save_schedule,
+            commands::scheduler::remove_schedule,
+            commands::scheduler::run_schedule_now,
             commands::uninstall::uninstall_program,
             commands::uninstall::detect_residuals,
             commands::uninstall::delete_registry_residuals,
@@ -57,3 +67,5 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+

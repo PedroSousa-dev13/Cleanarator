@@ -41,6 +41,9 @@ pub struct Settings {
     /// Entradas do histórico já no formato JSON da UI (máx. 20).
     #[serde(default)]
     pub history: Vec<serde_json::Value>,
+    /// M5.2: perfil da limpeza agendada (opt-in explícito, desligado por defeito).
+    #[serde(default)]
+    pub schedule: ScheduleProfile,
 }
 
 fn current_schema() -> u32 {
@@ -58,7 +61,156 @@ impl Default for Settings {
             exclusions: Vec::new(),
             remember_history: false,
             history: Vec::new(),
+            schedule: ScheduleProfile::default(),
         }
+    }
+}
+
+// ---------- Agendamento (M5.2) ----------
+//
+// Perfil de limpeza automática persistido nas definições. O esquema mantém-se
+// em `schema_version = 1`: a mudança é puramente aditiva (campo novo com
+// `serde(default)`), pelo que ficheiros antigos (v0/v1) carregam com o perfil
+// predefinido e a quarentena `.bak` nunca é acionada. Subir a versão forçaria
+// quarentena em downgrade (uma app mais antiga trata um v2 como esquema
+// futuro) — risco desnecessário para um campo opcional com defaults.
+
+/// Frequência da limpeza agendada.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleFrequency {
+    #[default]
+    Daily,
+    Weekly,
+}
+
+/// Dia da semana para execuções semanais.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleWeekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// Categorias que a tarefa automática pode executar. Fechado de propósito:
+/// `SystemTemp`/`WindowsUpdateTemp` exigem administrador e a tarefa agendada
+/// corre sem elevação — incluí-las só produziria falhas garantidas (M5.2).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleCategory {
+    UserTemp,
+    BrowserCache,
+    RecycleBin,
+}
+
+/// Modo de remoção do perfil automático. `Simulate` fica fora do esquema: uma
+/// execução agendada em simulação não é limpeza real nem merecia relatório.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleDeleteMode {
+    #[default]
+    Recycle,
+    Permanent,
+}
+
+fn default_schedule_time() -> String {
+    "09:00".to_string()
+}
+
+fn default_schedule_categories() -> Vec<ScheduleCategory> {
+    vec![ScheduleCategory::UserTemp, ScheduleCategory::BrowserCache]
+}
+
+/// Perfil de limpeza executado pelo worker headless `--auto` (M5.2).
+/// Predefinição: desligado (opt-in explícito, D-04), diário às 09:00,
+/// temporários do utilizador + caches de navegadores, modo Reciclagem.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleProfile {
+    /// Opt-in explícito: desligado por defeito. Governa a inscrição da tarefa
+    /// no Programador de Tarefas (a tarefa só existe quando ativo).
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub frequency: ScheduleFrequency,
+    /// Obrigatório quando `frequency == Weekly`; o saneamento repõe Monday.
+    #[serde(default)]
+    pub weekday: Option<ScheduleWeekday>,
+    /// Hora local 24h `"HH:MM"`; o saneamento repõe `"09:00"` se inválida.
+    #[serde(default = "default_schedule_time")]
+    pub time: String,
+    #[serde(default = "default_schedule_categories")]
+    pub categories: Vec<ScheduleCategory>,
+    #[serde(default)]
+    pub delete_mode: ScheduleDeleteMode,
+}
+
+impl Default for ScheduleProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            frequency: ScheduleFrequency::Daily,
+            weekday: None,
+            time: default_schedule_time(),
+            categories: default_schedule_categories(),
+            delete_mode: ScheduleDeleteMode::default(),
+        }
+    }
+}
+
+/// Interpreta `"HH:MM"` 24h estritamente (hora 00-23, minuto 00-59).
+pub fn parse_hh_mm(value: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = value.split_once(':')?;
+    if hour.len() != 2 || minute.len() != 2 {
+        return None;
+    }
+    if !hour.bytes().all(|b| b.is_ascii_digit()) || !minute.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u32 = hour.parse().ok()?;
+    let minute: u32 = minute.parse().ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some((hour, minute))
+}
+
+/// Normaliza um perfil recebido da UI/disco: hora inválida → `"09:00"`;
+/// Weekly sem dia → Monday; Daily sem dia; categorias dedupe (predefinição se
+/// vazias). Nunca rejeita o ficheiro por um campo inválido — degrada para o
+/// default seguro (limpeza desligada quando o perfil não vem).
+pub fn sanitize_schedule(profile: ScheduleProfile) -> ScheduleProfile {
+    let time = if parse_hh_mm(&profile.time).is_some() {
+        profile.time.trim().to_string()
+    } else {
+        default_schedule_time()
+    };
+    let frequency = profile.frequency;
+    let weekday = match frequency {
+        ScheduleFrequency::Weekly => Some(profile.weekday.unwrap_or(ScheduleWeekday::Mon)),
+        ScheduleFrequency::Daily => None,
+    };
+    let mut categories: Vec<ScheduleCategory> = Vec::new();
+    for category in profile.categories {
+        if !categories.contains(&category) {
+            categories.push(category);
+        }
+    }
+    if categories.is_empty() {
+        categories = default_schedule_categories();
+    }
+    ScheduleProfile {
+        enabled: profile.enabled,
+        frequency,
+        weekday,
+        time,
+        categories,
+        delete_mode: profile.delete_mode,
     }
 }
 
@@ -111,6 +263,7 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
     if settings.history.len() > MAX_HISTORY_ITEMS {
         settings.history.truncate(MAX_HISTORY_ITEMS);
     }
+    settings.schedule = sanitize_schedule(settings.schedule);
     settings
 }
 
@@ -463,5 +616,112 @@ mod tests {
         assert!(!is_valid_exclusion("HKCU"));
         assert!(!is_valid_exclusion("   "));
         assert!(!is_valid_exclusion(r"C:\"), "raiz inteira não é exclusão específica");
+    }
+
+    // ---------- M5.2: esquema de agendamento ----------
+
+    #[test]
+    fn parse_hh_mm_is_strict_about_shape_and_range() {
+        assert_eq!(parse_hh_mm("00:00"), Some((0, 0)));
+        assert_eq!(parse_hh_mm("09:05"), Some((9, 5)));
+        assert_eq!(parse_hh_mm("23:59"), Some((23, 59)));
+        assert_eq!(parse_hh_mm("9:00"), None, "hora sem zero à esquerda");
+        assert_eq!(parse_hh_mm("0900"), None, "sem separador");
+        assert_eq!(parse_hh_mm("24:00"), None, "hora fora de rango");
+        assert_eq!(parse_hh_mm("09:60"), None, "minuto fora de rango");
+        assert_eq!(parse_hh_mm("ab:cd"), None);
+        assert_eq!(parse_hh_mm(""), None);
+        assert_eq!(parse_hh_mm("09:00:00"), None);
+    }
+
+    #[test]
+    fn legacy_settings_without_schedule_load_with_default_profile() {
+        let dir = tmp_dir("schedule-legacy");
+        let path = dir.join("settings.json");
+        // Ficheiro v1 pré-M5.2: sem o campo `schedule`.
+        fs::write(
+            &path,
+            r#"{"schema_version": 1, "lightTheme": true, "exclusions": ["D:\\Keep"]}"#,
+        )
+        .unwrap();
+
+        let res = load_from_path(&path);
+        assert_eq!(res.warning, None, "migração aditiva nunca põe em quarentena");
+        assert!(path.exists());
+        assert!(res.settings.light_theme);
+        assert_eq!(res.settings.exclusions, vec!["D:\\Keep"]);
+        assert_eq!(res.settings.schedule, ScheduleProfile::default());
+        assert!(!res.settings.schedule.enabled, "opt-in desligado por defeito");
+        assert_eq!(res.settings.schedule.time, "09:00");
+        assert_eq!(
+            res.settings.schedule.categories,
+            vec![ScheduleCategory::UserTemp, ScheduleCategory::BrowserCache]
+        );
+        assert_eq!(res.settings.schedule.delete_mode, ScheduleDeleteMode::Recycle);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn schedule_profile_roundtrips_through_save_and_load() {
+        let dir = tmp_dir("schedule-roundtrip");
+        let path = dir.join("settings.json");
+        let mut settings = Settings::default();
+        settings.schedule = ScheduleProfile {
+            enabled: true,
+            frequency: ScheduleFrequency::Weekly,
+            weekday: Some(ScheduleWeekday::Sun),
+            time: "21:30".into(),
+            categories: vec![ScheduleCategory::UserTemp, ScheduleCategory::RecycleBin],
+            delete_mode: ScheduleDeleteMode::Permanent,
+        };
+
+        let saved = save_to_path(&path, &settings).unwrap();
+        assert!(saved.schedule.enabled);
+        let loaded = load_from_path(&path);
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.settings.schedule, settings.schedule);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sanitize_schedule_repairs_invalid_values_without_rejecting_file() {
+        // Hora inválida → default; Weekly sem dia → Monday; categorias vazias → default.
+        let broken = ScheduleProfile {
+            enabled: true,
+            frequency: ScheduleFrequency::Weekly,
+            weekday: None,
+            time: "25:99".into(),
+            categories: Vec::new(),
+            delete_mode: ScheduleDeleteMode::Recycle,
+        };
+        let fixed = sanitize_schedule(broken);
+        assert_eq!(fixed.time, "09:00");
+        assert_eq!(fixed.weekday, Some(ScheduleWeekday::Mon));
+        assert_eq!(fixed.frequency, ScheduleFrequency::Weekly);
+        assert!(fixed.enabled, "o saneamento nunca desliga o opt-in do utilizador");
+        assert_eq!(
+            fixed.categories,
+            vec![ScheduleCategory::UserTemp, ScheduleCategory::BrowserCache]
+        );
+
+        // Daily ignora qualquer dia da semana; duplicados colapsam.
+        let daily = ScheduleProfile {
+            frequency: ScheduleFrequency::Daily,
+            weekday: Some(ScheduleWeekday::Fri),
+            time: "07:15".into(),
+            categories: vec![
+                ScheduleCategory::BrowserCache,
+                ScheduleCategory::BrowserCache,
+                ScheduleCategory::RecycleBin,
+            ],
+            ..ScheduleProfile::default()
+        };
+        let fixed = sanitize_schedule(daily);
+        assert_eq!(fixed.weekday, None);
+        assert_eq!(
+            fixed.categories,
+            vec![ScheduleCategory::BrowserCache, ScheduleCategory::RecycleBin]
+        );
+        assert_eq!(fixed.time, "07:15");
     }
 }

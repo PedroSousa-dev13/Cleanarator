@@ -23,7 +23,7 @@ pub struct ScannedItem {
     pub excluded: bool,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(tag = "code", rename_all = "camelCase")]
 pub enum ScanError {
     InvalidPath,

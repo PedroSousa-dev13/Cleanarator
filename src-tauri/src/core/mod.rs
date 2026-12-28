@@ -18,6 +18,7 @@ pub mod residuals;
 pub mod snapshot;
 pub mod system_clean;
 pub mod scan;
+pub mod scheduler;
 pub mod scans;
 pub mod trace;
 pub mod uninstall;
