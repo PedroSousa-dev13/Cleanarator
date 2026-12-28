@@ -43,6 +43,19 @@ pub fn running_under_install_location(install_location: &str) -> Vec<RunningProc
     running_under(&list_running_processes(), install_location)
 }
 
+/// M5.1: lista os processos cujo nome de executável corresponde a qualquer um
+/// de `names` (sem maiúsculas). Só listagem — nunca termina nada (invariante 5).
+pub fn running_by_name(processes: &[RunningProcess], names: &[&str]) -> Vec<RunningProcess> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    processes
+        .iter()
+        .filter(|process| names.iter().any(|name| name.eq_ignore_ascii_case(&process.name)))
+        .cloned()
+        .collect()
+}
+
 #[cfg(windows)]
 fn utf16_to_string(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -124,6 +137,36 @@ mod tests {
             name: format!("p{pid}.exe"),
             path: path.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn running_by_name_matches_case_insensitively_and_never_kills() {
+        let list = vec![
+            RunningProcess {
+                pid: 1,
+                name: "Discord.exe".into(),
+                path: Some(r"C:\Users\x\AppData\Local\Discord\Discord.exe".into()),
+            },
+            RunningProcess {
+                pid: 2,
+                name: "discord.exe".into(),
+                path: None,
+            },
+            RunningProcess {
+                pid: 3,
+                name: "notepad.exe".into(),
+                path: None,
+            },
+        ];
+        let pids = |found: Vec<RunningProcess>| found.iter().map(|p| p.pid).collect::<Vec<_>>();
+        assert_eq!(pids(running_by_name(&list, &["Discord.exe"])), vec![1, 2]);
+        assert_eq!(
+            pids(running_by_name(&list, &["notepad.exe", "steam.exe"])),
+            vec![3]
+        );
+        assert!(running_by_name(&list, &[]).is_empty());
+        // Listar não termina nada: os processos do fixture continuam lá.
+        assert_eq!(list.len(), 3);
     }
 
     #[test]

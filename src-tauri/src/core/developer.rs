@@ -136,6 +136,9 @@ pub enum Base {
     CargoHome,
     Home,
     LocalAppData,
+    /// `%APPDATA%` (Roaming) — M5.1: caches de aplicações Electron
+    /// (Discord, Slack, Teams, VS Code, Adobe) vivem aqui.
+    RoamingAppData,
     /// Variável de ambiente, ou caminho relativo à home se ausente.
     EnvOrHome(&'static str, &'static str),
     /// Variável de ambiente, ou caminho relativo a `%LOCALAPPDATA%` se ausente.
@@ -212,6 +215,11 @@ fn resolve_base(base: Base, home: &Path, local: &Path, cargo: &Path) -> Option<s
         Base::CargoHome => Some(cargo.to_path_buf()),
         Base::Home => Some(home.to_path_buf()),
         Base::LocalAppData => Some(local.to_path_buf()),
+        // M5.1: `%APPDATA%`, ou `AppData\Roaming` relativo à home se ausente.
+        Base::RoamingAppData => std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| Some(home.join("AppData\\Roaming"))),
         Base::EnvOrHome(var, rel) => std::env::var_os(var)
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from)

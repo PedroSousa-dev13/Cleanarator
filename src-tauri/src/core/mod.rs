@@ -1,4 +1,5 @@
 // P-01: núcleo Rust puro — sem tipos do Tauri. Camada fina em `commands/`.
+pub mod app_cleanup;
 pub mod atomic_write;
 pub mod delete;
 pub mod disk;
