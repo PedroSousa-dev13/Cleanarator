@@ -466,6 +466,20 @@ Cada regra define caminhos, nível de risco e se exige fechar a app.
 Uma regra por PR, com fixture sintética — é assim que se chega a muitas.
 
 ### M5.2 Agendamento (M)
+
+> **Estado (28/12/2026, `feature/m5-2-scheduling`):** implementado base.
+> `core/scheduler.rs` + comando `commands/scheduler.rs` + IPC/frontend.
+> Perfil em `settings.json` (aditivo, `schema_version` 1) com opt-in expl?cito
+> (`enabled=false` por defeito). A tarefa `CleanaratorAutoCleanup` ? criada/atualizada
+> via `schtasks.exe` sem `/RU`/`/RP`/`/RL HIGHEST` (corre como utilizador normal, sem
+> eleva??o/password). Desativar remove a tarefa antes de persistir o estado desligado.
+> Worker headless `--auto --profile default` analisa categorias seguras (tempor?rios do
+> utilizador, caches de navegadores, reciclagem ? sem categorias admin), passa todos os
+> itens por `delete_items` (revalida blocklist+exclus?es por item) e grava relat?rio JSON
+> at?mico em `%LOCALAPPDATA%\Cleanarator\Reports` (reten??o 20/90 dias). "Executar agora"
+> lan?a o worker sem eleva??o e espera com timeout sem matar o processo. UI em Defini??es
+> > Agendamento mostra opt-in, frequ?ncia/hora/categorias/modo, estado da tarefa, pr?xima
+> execu??o (best-effort) e resumo do ?ltimo relat?rio (inclui falhas/motivos).
 Tarefa no Programador de Tarefas a chamar `cleanarator.exe --auto --profile X`,
 com relatório JSON e opt-in explícito. Mostrar sempre o que foi apagado.
 

@@ -516,6 +516,8 @@ export interface Settings {
   rememberHistory: boolean;
   /** Histórico persistido em JSON — validado com type guard ao ler na store. */
   history: unknown[];
+  /** M5.2: perfil de limpeza agendada (opt-in expl?cito). */
+  schedule: ScheduleProfile;
 }
 
 export type SettingsWarning = "corruptedReset" | "unknownSchemaReset";
@@ -749,4 +751,113 @@ export function compareDiskScans(
 ): Promise<DiskComparison> {
   if (isDemo) return demo.compareDiskScans(fromId, toId);
   return invoke<DiskComparison>("compare_disk_scans", { fromId, toId });
+}
+
+// M5.2 ? Limpeza agendada (opt-in, Task Scheduler)
+
+export type ScheduleFrequency = "daily" | "weekly";
+export type ScheduleWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+export type ScheduleCategory = "userTemp" | "browserCache" | "recycleBin";
+export type ScheduleDeleteMode = "recycle" | "permanent";
+export type ScheduleErrorCode = "io" | "schtasksFailed" | "invalidProfile" | "exeNotFound";
+export type ScheduleRunStatus = "completed" | "timedOut" | "launchFailed" | "workerFailed" | "invalidProfile";
+
+export interface ScheduleProfile {
+  enabled: boolean;
+  frequency: ScheduleFrequency;
+  weekday: ScheduleWeekday | null;
+  time: string;
+  categories: ScheduleCategory[];
+  deleteMode: ScheduleDeleteMode;
+}
+
+export interface AutoCategoryError {
+  category: ScheduleCategory;
+  error: ScanError;
+}
+
+export interface AutoCleanupReport {
+  version: number;
+  id: string;
+  profileId: string;
+  startedAtMs: number;
+  finishedAtMs: number;
+  deleteMode: ScheduleDeleteMode;
+  categories: ScheduleCategory[];
+  itemCount: number;
+  freedBytes: number;
+  failedCount: number;
+  categoryErrors: AutoCategoryError[];
+  results: DeleteItemResult[];
+}
+
+export interface AutoReportFailure {
+  path: string;
+  status: DeleteStatus;
+  reason: DeleteReason | null;
+  detail?: string | null;
+}
+
+export interface AutoReportSummary {
+  reportId: string;
+  reportPath: string;
+  startedAtMs: number;
+  finishedAtMs: number;
+  deleteMode: ScheduleDeleteMode;
+  categories: ScheduleCategory[];
+  itemCount: number;
+  deletedCount: number;
+  recycledCount: number;
+  protectedCount: number;
+  failedCount: number;
+  freedBytes: number;
+  movedBytes: number;
+  failures: AutoReportFailure[];
+}
+
+export interface ScheduleInfo {
+  profile: ScheduleProfile;
+  taskName: string;
+  taskRegistered: boolean;
+  nextRunAtMs: number | null;
+  lastReport: AutoReportSummary | null;
+}
+
+export interface ScheduleSaveResult {
+  profile: ScheduleProfile;
+  taskRegistered: boolean;
+  error: ScheduleErrorCode | null;
+  detail?: string | null;
+}
+
+export interface ScheduleRemoveResult {
+  taskRemoved: boolean;
+  profile: ScheduleProfile;
+  error: ScheduleErrorCode | null;
+  detail?: string | null;
+}
+
+export interface ScheduleRunResult {
+  status: ScheduleRunStatus;
+  report: AutoCleanupReport | null;
+}
+
+export function getScheduleInfo(): Promise<ScheduleInfo> {
+  if (isDemo) return demo.getScheduleInfo();
+  return invoke<ScheduleInfo>("get_schedule_info");
+}
+
+export function saveSchedule(profile: ScheduleProfile): Promise<ScheduleSaveResult> {
+  if (isDemo) return demo.saveSchedule(profile);
+  return invoke<ScheduleSaveResult>("save_schedule", { profile });
+}
+
+export function removeSchedule(): Promise<ScheduleRemoveResult> {
+  if (isDemo) return demo.removeSchedule();
+  return invoke<ScheduleRemoveResult>("remove_schedule");
+}
+
+export function runScheduleNow(): Promise<ScheduleRunResult> {
+  if (isDemo) return demo.runScheduleNow();
+  return invoke<ScheduleRunResult>("run_schedule_now");
 }

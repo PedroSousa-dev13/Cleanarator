@@ -51,6 +51,15 @@ function item(
 }
 const remaining = ({ path }: { path: string }) => !removed.has(path);
 
+const DEMO_SCHEDULE_DEFAULT: ScheduleProfile = {
+  enabled: false,
+  frequency: "daily",
+  weekday: null,
+  time: "09:00",
+  categories: ["userTemp", "browserCache"],
+  deleteMode: "recycle",
+};
+
 const demoSettings: Settings = {
   schema_version: 1,
   migratedLegacy: true,
@@ -60,6 +69,7 @@ const demoSettings: Settings = {
   exclusions: [],
   rememberHistory: false,
   history: [],
+  schedule: { ...DEMO_SCHEDULE_DEFAULT },
 };
 
 const normKey = (value: string) =>
@@ -87,6 +97,7 @@ function sanitizeDemoSettings(input: Settings): Settings {
     exclusions: cleanList(input.exclusions),
     rememberHistory: input.rememberHistory,
     history: input.history.slice(0, 20),
+    schedule: input.schedule ?? { ...DEMO_SCHEDULE_DEFAULT },
   };
 }
 
@@ -105,7 +116,13 @@ export async function loadSettings(): Promise<SettingsLoadResult> {
 export async function saveSettings(input: Settings): Promise<Settings> {
   const clean = sanitizeDemoSettings(input);
   Object.assign(demoSettings, clean);
-  return { ...clean, developerRoots: [...clean.developerRoots], exclusions: [...clean.exclusions] };
+  return {
+    ...clean,
+    developerRoots: [...clean.developerRoots],
+    exclusions: [...clean.exclusions],
+    history: [...clean.history],
+    schedule: { ...clean.schedule, categories: [...clean.schedule.categories] },
+  };
 }
 
 export async function exportDiagnostics(path: string): Promise<DiagnosticExportInfo> {
@@ -1006,4 +1023,86 @@ export async function getProgramIcon(
 ): Promise<string | null> {
   // Demonstração sem ícones reais: a UI mostra a inicial do nome.
   return null;
+}
+
+
+// M5.2 ? Agendamento (demonstra??o, sem Task Scheduler real)
+
+import type {
+  AutoCleanupReport,
+  AutoReportSummary,
+  ScheduleInfo,
+  ScheduleProfile,
+  ScheduleRemoveResult,
+  ScheduleRunResult,
+  ScheduleSaveResult,
+} from "./commands";
+
+let demoSchedule: ScheduleProfile = { ...DEMO_SCHEDULE_DEFAULT };
+let demoLastReport: AutoReportSummary | null = null;
+
+function demoSummaryFromReport(report: AutoCleanupReport, path: string): AutoReportSummary {
+  let deletedCount = 0, recycledCount = 0, protectedCount = 0, failedCount = 0, freedBytes = 0, movedBytes = 0;
+  const failures: AutoReportSummary["failures"] = [];
+  for (const r of report.results) {
+    if (r.status === "deleted") { deletedCount++; freedBytes += r.freedBytes; }
+    else if (r.status === "recycled") { recycledCount++; movedBytes += r.sizeBytes; }
+    else if (r.status === "protected") protectedCount++;
+    else if (r.status === "failed" || r.status === "permissionDenied" || r.status === "inUse") {
+      failedCount++;
+      if (failures.length < 50) failures.push({ path: r.path, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null });
+    }
+  }
+  return {
+    reportId: report.id, reportPath: path, startedAtMs: report.startedAtMs, finishedAtMs: report.finishedAtMs,
+    deleteMode: report.deleteMode, categories: report.categories, itemCount: report.itemCount,
+    deletedCount, recycledCount, protectedCount, failedCount, freedBytes, movedBytes, failures,
+  };
+}
+
+export async function getScheduleInfo(): Promise<ScheduleInfo> {
+  await wait();
+  return {
+    profile: { ...demoSchedule },
+    taskName: "CleanaratorAutoCleanup",
+    taskRegistered: demoSchedule.enabled,
+    nextRunAtMs: demoSchedule.enabled ? Date.now() + 3600_000 : null,
+    lastReport: demoLastReport,
+  };
+}
+
+export async function saveSchedule(profile: ScheduleProfile): Promise<ScheduleSaveResult> {
+  await wait();
+  demoSchedule = { ...profile, categories: [...profile.categories] };
+  return { profile: { ...demoSchedule }, taskRegistered: demoSchedule.enabled, error: null, detail: null };
+}
+
+export async function removeSchedule(): Promise<ScheduleRemoveResult> {
+  await wait();
+  demoSchedule = { ...demoSchedule, enabled: false };
+  return { taskRemoved: true, profile: { ...demoSchedule }, error: null, detail: null };
+}
+
+export async function runScheduleNow(): Promise<ScheduleRunResult> {
+  await wait();
+  const started = Date.now();
+  const report: AutoCleanupReport = {
+    version: 1,
+    id: `demo-${started}`,
+    profileId: "default",
+    startedAtMs: started,
+    finishedAtMs: started + 1200,
+    deleteMode: demoSchedule.deleteMode,
+    categories: [...demoSchedule.categories],
+    itemCount: 2,
+    freedBytes: 128 * 1024 * 1024,
+    failedCount: 0,
+    categoryErrors: [],
+    results: [
+      { path: "C:\\Users\\Alex\\AppData\\Local\\Temp\\demo.tmp", status: "deleted", freedBytes: 128 * 1024 * 1024, sizeBytes: 128 * 1024 * 1024, reason: null, detail: null },
+      { path: "C:\\Users\\Alex\\AppData\\Local\\Temp\\keep", status: "protected", freedBytes: 0, sizeBytes: 1024, reason: "excludedByUser", detail: null },
+    ],
+  };
+  demoLastReport = demoSummaryFromReport(report, "C:\\Users\\Alex\\AppData\\Local\\Cleanarator\\Reports\\demo.json");
+  return { status: "completed", report };
 }

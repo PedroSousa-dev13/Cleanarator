@@ -7,6 +7,15 @@ import { isDemo, loadSettings, saveSettings } from "../api";
 import type { Settings, SettingsWarning } from "../api";
 import { filterLastOperations } from "./operationValidation";
 
+export const DEFAULT_SCHEDULE: Settings["schedule"] = {
+  enabled: false,
+  frequency: "daily",
+  weekday: null,
+  time: "09:00",
+  categories: ["userTemp", "browserCache"],
+  deleteMode: "recycle",
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   schema_version: 1,
   migratedLegacy: false,
@@ -16,6 +25,7 @@ export const DEFAULT_SETTINGS: Settings = {
   exclusions: [],
   rememberHistory: false,
   history: [],
+  schedule: DEFAULT_SCHEDULE,
 };
 
 const LEGACY_KEYS = {
