@@ -1,15 +1,15 @@
-# Cleanarator · 0.2.0-beta.4
+# Cleanarator · 0.2.0-beta.5
 
 O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco com limpeza direta. A interface está em português de Portugal.
 
-**[Descarregar beta.4 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.4)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
+**[Descarregar beta.5 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.5)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
 
 ## Instalar a beta
 
-Na página da release `v0.2.0-beta.4`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
+Na página da release `v0.2.0-beta.5`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
 
-- `Cleanarator_0.2.0-beta.4_x64-setup.exe` (NSIS)
-- `Cleanarator_0.2.0-beta.4_x64_pt-PT.msi` (MSI)
+- `Cleanarator_0.2.0-beta.5_x64-setup.exe` (NSIS)
+- `Cleanarator_0.2.0-beta.5_x64_pt-PT.msi` (MSI)
 
 Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a partir de uma tag protegida, mas **não têm assinatura digital** — o Windows SmartScreen pode mostrar um aviso. Recomenda-se testar primeiro numa máquina virtual.
 
@@ -17,7 +17,7 @@ Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a
 2. Na pasta de transferências, abre o PowerShell e compara o hash com o valor em `SHA256SUMS.txt`:
 
    ```powershell
-   (Get-FileHash .\Cleanarator_0.2.0-beta.4_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\Cleanarator_0.2.0-beta.5_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
 3. Se não coincidir, não executes o instalador. Se coincidir, abre-o e segue o assistente.
@@ -28,7 +28,7 @@ _As capturas mostram a demonstração no navegador, com dados fictícios. A apli
 
 ## Mapa dos menus
 
-Usa **Ctrl + K** para pesquisar os 23 destinos. Por exemplo, escreve `Cargo`, `wsl` ou `CSV` e prime **Enter** para abrir o primeiro resultado. A pesquisa não inicia uma limpeza.
+Usa **Ctrl + K** para pesquisar os 24 destinos. Por exemplo, escreve `Cargo`, `wsl` ou `CSV` e prime **Enter** para abrir o primeiro resultado. A pesquisa não inicia uma limpeza.
 
 | Menu | Vistas | O que podes fazer |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Usa **Ctrl + K** para pesquisar os 23 destinos. Por exemplo, escreve `Cargo`, `w
 | Análise de disco | Mapa de pastas · Maiores ficheiros · Tipos de ficheiro · Comparar scans | Explorar os blocos de uma unidade ou pasta, selecionar pastas/ficheiros para limpar com confirmação, localizar os 100 maiores ficheiros, ver a agregação por tipo e comparar dois varrimentos guardados. A análise pode ser cancelada. |
 | Developer | Caches globais · Projetos · Docker · WSL / Docker | Comparar o espaço ocupado por ferramenta ou projeto, rever imagens órfãs e compactar discos virtuais WSL2/Docker Desktop sem os apagar. |
 | Histórico | Relatório · Detalhes | Consultar falhas, caminhos e espaço libertado por item ou exportar em CSV. |
-| Definições | Geral · Privacidade · Exclusões | Escolher o tema, a análise ao iniciar, a conservação do histórico, exportar diagnóstico para suporte e gerir caminhos/chaves excluídos. |
+| Definições | Geral · Privacidade · Exclusões · Agendamento | Escolher o tema, a análise ao iniciar, a conservação do histórico, exportar diagnóstico para suporte, gerir caminhos/chaves excluídos, programar uma limpeza automática segura (opt-in) e ativar opcionalmente a criação de pontos de restauro antes de operações grandes. |
 
 | Desinstalador | Limpeza do sistema | Análise de disco |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ Os valores são estimativas, não uma garantia de espaço recuperável. No Devel
 
 ## Segurança e recuperação
 
-_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M4, incluindo limpeza direta no mapa de disco) está incluído na beta.4._
+_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M6.1, incluindo limpeza direta no mapa de disco, limpeza por aplicação, agendamento e ponto de restauro opcional) está incluído na beta.5._
 
 Na branch atual, o diálogo de confirmação oferece três modos de remoção:
 
@@ -86,7 +86,11 @@ Antes de remover uma chave residual do Registo, o Cleanarator exporta-a para `%L
 
 **Análise de disco rápida, tipos e comparação (M4.1–M4.3):** o varrimento de topo corre em paralelo por threads e reutiliza uma cache incremental em `%LOCALAPPDATA%\Cleanarator\Scans\Cache` (a UI mostra «Varrimento por pastas» ou «Varrimento MFT (NTFS, administrador)» e quantas pastas vieram da cache). Quando a raiz é a raiz de um volume NTFS e há acesso de administrador, o núcleo lê a `$MFT` em bruto (`\\.\C:`) e reconstrói a árvore por FRN; nos restantes casos recai automaticamente para o varrimento por pastas. A mesma passagem agrega **Tipos de ficheiro** (vídeo, imagens, ISOs, arquivos, dumps de memória, áudio, documentos, código, executáveis, outros). Cada análise guarda um resumo em `%LOCALAPPDATA%\Cleanarator\Scans\<id>.json` (retenção 20 ficheiros / 90 dias) e a vista **Comparar scans** mostra o que cresceu entre dois resumos (pastas e ficheiros, antes/agora/variação).
 
-**Limpeza por aplicação (M5.1, branch `feature/m5-1-app-cleanup`):** a vista **Limpeza por aplicação** mede as pastas de cache conhecidas de Discord, Microsoft Teams, Slack, Spotify, Steam, Adobe (Media Cache), VS Code (`Cache`, `CachedData`, `logs`) e dos browsers Chrome, Edge, Brave, Chromium e Firefox — estes últimos com mais profundidade (`Cache`, `Code Cache`, `GPUCache` por perfil no Chromium; `cache2` no Firefox). As regras são declarativas e tipadas no núcleo: cada pasta tem um nível de risco («Cache» ou «Revise antes de apagar», para pastas que podem conter dados para além de cache) e a análise só reporta pastas que **existem**, com tamanho e idade. As apps que bloqueiam ficheiros mostram «Fecha a app» e listam os executáveis em execução — o Cleanarator nunca fecha processos. Nada começa selecionado; a confirmação é o diálogo transversal de sempre (Reciclagem por predefinição, Simular ou Permanente com checkbox extra), com as exclusões do Rust a recusarem itens protegidos mesmo na lista confirmada.
+**Limpeza por aplicação (M5.1):** a vista **Limpeza por aplicação** mede as pastas de cache conhecidas de Discord, Microsoft Teams, Slack, Spotify, Steam, Adobe (Media Cache), VS Code (`Cache`, `CachedData`, `logs`) e dos browsers Chrome, Edge, Brave, Chromium e Firefox — estes últimos com mais profundidade (`Cache`, `Code Cache`, `GPUCache` por perfil no Chromium; `cache2` no Firefox). As regras são declarativas e tipadas no núcleo: cada pasta tem um nível de risco («Cache» ou «Revise antes de apagar», para pastas que podem conter dados para além de cache) e a análise só reporta pastas que **existem**, com tamanho e idade. As apps que bloqueiam ficheiros mostram «Fecha a app» e listam os executáveis em execução — o Cleanarator nunca fecha processos. Nada começa selecionado; a confirmação é o diálogo transversal de sempre (Reciclagem por predefinição, Simular ou Permanente com checkbox extra), com as exclusões do Rust a recusarem itens protegidos mesmo na lista confirmada.
+
+**Agendamento (M5.2):** em **Definições → Agendamento** podes ativar (opt-in, desligado por defeito) uma limpeza automática diária ou semanal, com hora, categorias seguras (temporários do utilizador, caches de navegadores e Reciclagem) e modo Reciclagem ou Permanente. O Cleanarator regista a tarefa `CleanaratorAutoCleanup` no Programador de Tarefas do Windows para o utilizador atual, **sem elevação nem palavra-passe**, e o worker headless (`--auto --profile default`) revalida cada item no Rust (blocklist + exclusões) e grava um relatório JSON em `%LOCALAPPDATA%\Cleanarator\Reports` (retenção 20 ficheiros / 90 dias). «Executar agora» corre o mesmo worker sem elevação, com timeout que nunca mata o processo.
+
+**Ponto de restauro antes de operações grandes (M6.1):** opção desligada por defeito em **Definições → Geral**. Quando ativada, o Cleanarator verifica a Proteção do Sistema e, antes de lotes grandes (mais de 50 itens ou mais de 1 GB, limiares configuráveis) ou desinstalações em lote, cria um ponto de restauro do Windows no **mesmo job elevado** (um único aviso UAC), sem bloquear a operação confirmada se o Windows recusar. O diálogo mostra o estado tipado do ponto de restauro e a UI indica claramente quando a Proteção do Sistema está desativada. Em **Simular** nunca é criado ponto de restauro.
 
 ## Testar no Windows a partir do código-fonte
 

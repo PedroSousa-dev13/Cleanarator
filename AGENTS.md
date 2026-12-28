@@ -61,7 +61,8 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   - `src-tauri/src/core/` — domain logic (scan, disk, mft, scans, system_clean,
     developer, app_cleanup, docker, vhdx, inventory, uninstall, delete + blocklist + recycle,
     elevation, residuals, settings, diagnostics, atomic_write, install_guard,
-    snapshot, trace, processes, icons); registered in `src-tauri/src/lib.rs`
+    snapshot, trace, processes, icons, scheduler, restore_point); registered in
+    `src-tauri/src/lib.rs`
   - `src-tauri/capabilities/default.json` — Tauri capability set (main window)
 - Naming: TS files camelCase, React components PascalCase, stores `use<Name>`;
   Rust modules and commands snake_case.
@@ -185,6 +186,23 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     preselected; risk/age badges; «Fecha a app» warning lists running
     executables (never kills); cross-screen `DeleteDialog` (recycle default).
     Demo equivalents: `demo.appCleanup()` / `demo.appProcesses()` (invariant 8).
+- Scheduled cleanup (M5.2):
+  - `core/scheduler.rs` + `commands/scheduler.rs`: opt-in profile in `settings.json`
+    (`schedule`, additive `schema_version = 1`, `enabled = false` default); registers
+    `CleanaratorAutoCleanup` via `schtasks.exe` for the current user without
+    `/RU`/`/RP`/`/RL HIGHEST` (no elevation/password). Headless
+    `--auto --profile <id>` worker revalidates each item through `delete_items`
+    (blocklist + exclusions) and writes atomic JSON reports in
+    `%LOCALAPPDATA%\Cleanarator\Reports` (20 / 90 days). `run_schedule_now` never
+    kills the worker on timeout.
+- Restore point (M6.1):
+  - `core/restore_point.rs` + `commands/restore_point.rs`: opt-in
+    (`restore_points = false` default, thresholds `restore_min_items` /
+    `restore_min_bytes`), injectable `RestorePointRunner`/`ProtectionProbe`;
+    `--restore-point <job.json>` headless elevated worker runs
+    `Checkpoint-Computer` in the same elevated job as grouped deletions (single
+    UAC). Timeout never kills the worker; typed `RestorePointStatus` always
+    returned/shown in `DeleteDialog` (never PT-PT strings from Rust).
 
 ## Autonomous Execution Rules (CRITICAL)
 
