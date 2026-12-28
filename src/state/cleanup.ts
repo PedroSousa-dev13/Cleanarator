@@ -326,7 +326,9 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
             restorePoint: null,
           };
         }
-      }      const [filesystemResults, registryResults, dockerResults, elevated] = await Promise.all([
+      }
+      const [filesystemResults, registryResults, dockerResults, elevated] =
+        await Promise.all([
         execute(filesystem, (items) =>
           deleteItems(
             items.map((item) => item.path),

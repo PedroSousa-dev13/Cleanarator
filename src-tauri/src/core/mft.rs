@@ -617,7 +617,7 @@ pub fn try_scan_volume(
     let mut stream_offset = 0u64;
     for run in runs {
         if cancelled() {
-            return Err(ScanError::Io);
+            return Err(ScanError::Cancelled);
         }
         let run_bytes = run.clusters.saturating_mul(u64::from(geo.cluster_size));
         if run.lcn == u64::MAX {
@@ -628,7 +628,7 @@ pub fn try_scan_volume(
         let mut done = 0u64;
         while done < run_bytes {
             if cancelled() {
-                return Err(ScanError::Io);
+                return Err(ScanError::Cancelled);
             }
             let want = ((run_bytes - done) as usize)
                 .min(buffer.len())

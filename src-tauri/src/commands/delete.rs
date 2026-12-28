@@ -1,7 +1,7 @@
 use crate::core::delete::{self, DeleteItemResult, DeleteMode, DeleteProgress, DeleteReason, DeleteStatus, make_result};
 use crate::core::install_guard;
 use crate::core::{diagnostics, settings};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
@@ -37,10 +37,11 @@ pub async fn delete_items(
                 let _ = app.emit("delete:progress", progress);
             },
         );
-        let mut by_path: HashMap<String, DeleteItemResult> = allowed_results
-            .into_iter()
-            .map(|result| (result.path.clone(), result))
-            .collect();
+        // `allowed` preserva a ordem e as repetições de `paths`; `delete_items`
+        // devolve exatamente um resultado por entrada, na mesma ordem. Um
+        // HashMap por caminho colapsaria caminhos repetidos e falsificaria
+        // resultados; o iterador mantém a correspondência 1:1.
+        let mut allowed_iter = allowed_results.into_iter();
         let results: Vec<DeleteItemResult> = paths
             .iter()
             .map(|path| {
@@ -54,7 +55,7 @@ pub async fn delete_items(
                         None,
                     )
                 } else {
-                    by_path.remove(path).unwrap_or_else(|| {
+                    allowed_iter.next().unwrap_or_else(|| {
                         make_result(path, DeleteStatus::Failed, 0, 0, None, None)
                     })
                 }

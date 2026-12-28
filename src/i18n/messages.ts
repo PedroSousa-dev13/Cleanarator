@@ -142,6 +142,7 @@ export const SCAN_ERROR_MESSAGES: Record<ScanErrorCode, string> = {
   notADirectory: "O caminho não é uma pasta.",
   accessDenied: "Sem permissão para ler esta pasta.",
   io: "Não foi possível ler o caminho.",
+  cancelled: "Análise interrompida.",
 };
 
 // Etapa 4: Desinstalação e resíduos (FR-02/03/04)

@@ -31,6 +31,9 @@ pub enum ScanError {
     NotADirectory,
     AccessDenied,
     Io,
+    /// O varrimento foi interrompido explicitamente pelo utilizador ou
+    /// substituído por uma análise mais recente — não é um erro de leitura.
+    Cancelled,
 }
 
 pub fn is_link(meta: &fs::Metadata) -> bool {

@@ -932,4 +932,25 @@ mod tests {
         assert_eq!(progress.last().unwrap().done, count);
         fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn duplicate_paths_produce_one_result_per_input_in_order() {
+        let dir = tmp("duplicate-paths");
+        let p = dir.join("dup.txt");
+        fs::write(&p, b"1234").unwrap();
+        let path = as_path(&p);
+        let paths = vec![path.clone(), path.clone(), path.clone()];
+        let mut progress = Vec::new();
+        let results = delete_items(
+            &paths,
+            DeleteMode::Simulate,
+            &Blocklist::windows_default(),
+            &ExclusionList::default(),
+            |p| progress.push(p.clone()),
+        );
+        assert_eq!(results.len(), 3, "cada entrada produz exatamente um resultado");
+        assert!(results.iter().all(|r| r.path == path && r.status == DeleteStatus::Simulated));
+        assert!(p.exists(), "simulação nunca apaga");
+        fs::remove_dir_all(&dir).ok();
+    }
 }

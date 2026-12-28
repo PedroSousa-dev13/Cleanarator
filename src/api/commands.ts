@@ -45,10 +45,13 @@ export interface DiskReport {
 }
 export const diskCapacity = async (): Promise<Capacity> =>
   isDemo ? demo.capacity() : invoke("disk_capacity");
-export const analyzeDisk = async (path: string): Promise<DiskReport> =>
-  isDemo ? demo.disk(path) : invoke("analyze_disk", { path });
-export const cancelDiskScan = async () => {
-  if (!isDemo) await invoke("cancel_disk_scan");
+export const analyzeDisk = async (
+  path: string,
+  scanId: number,
+): Promise<DiskReport> =>
+  isDemo ? demo.disk(path) : invoke("analyze_disk", { path, scanId });
+export const cancelDiskScan = async (scanId: number) => {
+  if (!isDemo) await invoke("cancel_disk_scan", { scanId });
 };
 
 export type ItemKind = "file" | "directory";
@@ -64,7 +67,12 @@ export interface ScannedItem {
 }
 
 export type ScanErrorCode =
-  "invalidPath" | "notFound" | "notADirectory" | "accessDenied" | "io";
+  | "invalidPath"
+  | "notFound"
+  | "notADirectory"
+  | "accessDenied"
+  | "io"
+  | "cancelled";
 
 export interface ScanError {
   code: ScanErrorCode;

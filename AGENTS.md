@@ -51,7 +51,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     state), `appCleanup.ts` (M5.1 per-app cleanup analysis cache),
     `developer.ts` (separate global cache, project and Docker scans; no developer preselection),
     `disk.ts` (M4.1 global disk-scan state: survives screen unmount, only explicit
-    Cancel aborts the Rust `SCAN_ID`)
+    Cancel aborts the matching Rust `ACTIVE_SCAN_ID` token)
   - `src/api/commands.ts` — `invoke` wrappers and event listeners; ALL shared
     IPC types live here (snake_case→camelCase payloads). `src/api/index.ts`
     re-exports.
@@ -93,6 +93,15 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     is throttled to 100 ms (always emits the final `done == total`).
     `plain_metadata`, blocklist, exclusions, `install_guard` and typed reasons
     remain enforced in Rust for every item.
+  - Result mapping in `commands/delete.rs` and `core/elevation.rs` is 1:1 by
+    position (never a `HashMap` keyed by path, which collapses duplicates).
+- Background disk scan: `src/state/disk.ts` holds scan state globally so screen
+  unmount never cancels the backend. `analyze_disk(path, scan_id)` and
+  `cancel_disk_scan(scan_id)` use a frontend-generated monotonic token;
+  `commands/scan.rs::ACTIVE_SCAN_ID` uses `fetch_max` on claim and
+  `compare_exchange` on cancel, so a delayed Cancel cannot abort a newer scan.
+  Cancellation returns typed `ScanError::Cancelled` (`"cancelled"` in TS),
+  never a generic `Io` error.
 - Uninstaller identity, snapshot & trace (M1/M2):
   - `inventory.rs` normalizes `InstallLocation`/`DisplayIcon` (quotes, `%VAR%`,
     `,0` suffix) into `InstalledProgram.install_location`/`display_icon`.

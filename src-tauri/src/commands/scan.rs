@@ -12,7 +12,26 @@ pub fn scan_items(path: String) -> Result<Vec<ScannedItem>, ScanError> {
     scan_directory(Path::new(trimmed))
 }
 
-static SCAN_ID: AtomicU64 = AtomicU64::new(0);
+/// Token da análise de disco atualmente ativa (0 = nenhuma). Cada análise
+/// recebe do frontend um `scan_id` estritamente crescente; um «Cancelar»
+/// atrasado só pode interromper a análise com o seu próprio token, nunca uma
+/// análise mais recente iniciada depois.
+static ACTIVE_SCAN_ID: AtomicU64 = AtomicU64::new(0);
+
+fn claim_scan(scan_id: u64) {
+    // `fetch_max` garante que uma análise mais recente (token maior) prevalece
+    // mesmo que dois IPC cheguem fora de ordem.
+    ACTIVE_SCAN_ID.fetch_max(scan_id, Ordering::AcqRel);
+}
+
+fn cancel_scan(scan_id: u64) {
+    // CAS: cancela apenas se o token ainda for o ativo.
+    let _ = ACTIVE_SCAN_ID.compare_exchange(scan_id, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+fn is_scan_cancelled(scan_id: u64) -> bool {
+    ACTIVE_SCAN_ID.load(Ordering::Acquire) != scan_id
+}
 
 #[tauri::command]
 pub fn disk_capacity() -> Result<Capacity, ScanError> {
@@ -20,22 +39,22 @@ pub fn disk_capacity() -> Result<Capacity, ScanError> {
 }
 
 #[tauri::command]
-pub fn cancel_disk_scan() {
-    SCAN_ID.fetch_add(1, Ordering::Relaxed);
+pub fn cancel_disk_scan(scan_id: u64) {
+    cancel_scan(scan_id);
 }
 
 /// Analisa o disco/pasta (M4.1: paralelo + cache + MFT quando aplicável;
 /// M4.3: agregação por tipo de ficheiro) e guarda um resumo para comparação
 /// (M4.2) — best-effort, nunca falha a análise por não conseguir gravar.
 #[tauri::command]
-pub async fn analyze_disk(path: String) -> Result<DiskReport, ScanError> {
-    let id = SCAN_ID.fetch_add(1, Ordering::Relaxed) + 1;
+pub async fn analyze_disk(path: String, scan_id: u64) -> Result<DiskReport, ScanError> {
+    claim_scan(scan_id);
     let root = std::path::PathBuf::from(&path);
     let cache_dir = crate::core::scans::default_cache_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let report = disk::analyze_with(
             &root,
-            || SCAN_ID.load(Ordering::Relaxed) != id,
+            || is_scan_cancelled(scan_id),
             cache_dir.as_deref(),
         )?;
         let _ = crate::core::scans::record_scan(&root.to_string_lossy(), &report);
@@ -70,4 +89,41 @@ pub async fn compare_disk_scans(
     })
     .await
     .map_err(|_| crate::core::scans::ScanCompareError::Io)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cancel_scan, claim_scan, is_scan_cancelled};
+
+    #[test]
+    fn stale_cancel_never_aborts_a_newer_disk_scan() {
+        // Tokens altos e exclusivos deste teste (estado global da process).
+        claim_scan(900_001);
+        assert!(!is_scan_cancelled(900_001));
+
+        // Cancelamento de uma análise já terminada não afeta a atual.
+        cancel_scan(900_000);
+        assert!(!is_scan_cancelled(900_001));
+
+        // Nova análise substitui a anterior.
+        claim_scan(900_002);
+        assert!(is_scan_cancelled(900_001));
+        assert!(!is_scan_cancelled(900_002));
+
+        // O «Cancelar» atrasado da análise antiga chega depois da nova começar.
+        cancel_scan(900_001);
+        assert!(!is_scan_cancelled(900_002), "cancel atrasado abortou análise nova");
+
+        // IPC da análise antiga chega fora de ordem depois da nova.
+        claim_scan(900_001);
+        assert!(!is_scan_cancelled(900_002));
+
+        // Cancelamento legítimo da análise ativa.
+        cancel_scan(900_002);
+        assert!(is_scan_cancelled(900_002));
+
+        // Nova análise depois de um cancelamento volta a correr.
+        claim_scan(900_003);
+        assert!(!is_scan_cancelled(900_003));
+    }
 }

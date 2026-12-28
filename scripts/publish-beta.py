@@ -46,7 +46,8 @@ def main():
         '- Limpeza agendada opcional no Programador de Tarefas do Windows (sem elevação, categorias seguras e relatório JSON).\n'
         '- Ponto de restauro opcional antes de operações grandes e desinstalações em lote (num único UAC, com estado tipado quando a Proteção do Sistema está desativada).\n'
         '- Remoção acelerada em lotes grandes: Reciclagem por lotes com um único `IFileOperation` e remoção Permanente em paralelo, mantendo todas as validações de segurança no Rust.\n'
-        '- A análise de disco continua em segundo plano quando mudas de página — só o botão Cancelar (ou uma nova análise) interrompe o varrimento.\n\n'
+        '- A análise de disco continua em segundo plano quando mudas de página — só o botão Cancelar (ou uma nova análise) interrompe o varrimento.\n'
+        '- Correções de fiabilidade: cancelamento isolado por token (um «Cancelar» atrasado nunca aborta uma análise nova), erro tipado de cancelamento e correspondência exata de resultados mesmo com caminhos repetidos.\n\n'
         'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
     )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',

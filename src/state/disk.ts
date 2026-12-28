@@ -1,7 +1,8 @@
 // M4.1 — Análise de disco em segundo plano: o estado vive numa store global
 // para que trocar de página não cancele o varrimento no Rust nem descarte o
-// resultado. `cancel()` só é chamado pelo botão explícito «Cancelar»; iniciar
-// uma nova análise substitui automaticamente a anterior via `SCAN_ID`.
+// resultado. `cancel()` só é chamado pelo botão explícito «Cancelar»; cada
+// análise tem um token (`seq`) monotónico que impede um cancelamento atrasado
+// de interromper uma análise mais recente.
 
 import { create } from "zustand";
 import {
@@ -32,24 +33,32 @@ export const useDiskScan = create<DiskScanState>()((set, get) => ({
   seq: 0,
   scan: async (paths) => {
     const path = paths[paths.length - 1];
+    if (!path) return;
     const id = get().seq + 1;
     set({ seq: id, loading: path, error: "" });
     try {
-      const result = await analyzeDisk(path);
+      const result = await analyzeDisk(path, id);
       if (get().seq === id) {
         set({ report: result, trail: paths, loading: "", error: "" });
       }
-    } catch {
-      if (get().seq === id) {
-        set({ loading: "", error: DISK_MESSAGES.scanError });
-      }
+    } catch (err) {
+      if (get().seq !== id) return;
+      // Cancelamento explícito ou substituição por análise mais recente não é erro.
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : err;
+      const wasCancelled = code === "cancelled";
+      set({ loading: "", error: wasCancelled ? "" : DISK_MESSAGES.scanError });
     }
   },
   cancel: async () => {
-    const id = get().seq + 1;
+    const activeId = get().seq;
+    const id = activeId + 1;
     set({ seq: id, loading: "", error: "" });
+    if (activeId === 0) return;
     try {
-      await cancelDiskScan();
+      await cancelDiskScan(activeId);
     } catch {
       if (get().seq === id) set({ error: DISK_MESSAGES.cancelError });
     }

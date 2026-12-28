@@ -561,10 +561,9 @@ pub fn execute_job_with_exclusions(
         &combined,
         |_| {},
     );
-    let mut by_path: std::collections::HashMap<String, DeleteItemResult> = allowed_results
-        .into_iter()
-        .map(|r| (r.path.clone(), r))
-        .collect();
+    // Correspondência 1:1 por posição: `allowed` preserva ordem e repetições
+    // de `job.paths`. Agrupar por caminho num HashMap colapsaria duplicados.
+    let mut allowed_iter = allowed_results.into_iter();
     let mut results: Vec<DeleteItemResult> = job
         .paths
         .iter()
@@ -579,7 +578,7 @@ pub fn execute_job_with_exclusions(
                     None,
                 )
             } else {
-                by_path.remove(p).unwrap_or_else(|| {
+                allowed_iter.next().unwrap_or_else(|| {
                     make_result(
                         p,
                         DeleteStatus::Failed,
@@ -997,6 +996,29 @@ mod tests {
             assert_eq!(r.reason, Some(DeleteReason::ExcludedByUser));
         }
         assert!(f1.exists() && f2.exists(), "excluído nunca apagado mesmo no processo elevado");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn elevated_job_keeps_one_result_per_duplicate_path() {
+        let dir = tmp("job-duplicates");
+        let file = dir.join("dup.txt");
+        fs::write(&file, b"1234").unwrap();
+        let p = file.to_string_lossy().into_owned();
+        let job = new_job(vec![p.clone(), p.clone(), p.clone()], vec![], DeleteMode::Permanent, None);
+
+        let results = execute_job_with_exclusions(&job, &ExclusionList::new(&[])).unwrap();
+        assert_eq!(results.len(), 3, "cada entrada do job tem de produzir um resultado");
+        assert!(results.iter().all(|r| r.path == p));
+        // Caminhos duplicados são processados em paralelo: apenas um worker
+        // apaga o ficheiro; os restantes podem reportar NotFound ou erro de
+        // partilha transitório, nunca uma falha genérica do worker.
+        assert_eq!(results.iter().filter(|r| r.status == DeleteStatus::Deleted).count(), 1);
+        assert!(
+            results.iter().all(|r| r.reason != Some(DeleteReason::ElevationWorkerFailed)),
+            "duplicado não pode ser reportado como falha do worker"
+        );
+        assert!(!file.exists());
         fs::remove_dir_all(&dir).ok();
     }
 

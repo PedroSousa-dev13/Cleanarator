@@ -501,7 +501,7 @@ fn walk_report(
     cache_dir: Option<&Path>,
 ) -> Result<DiskReport, ScanError> {
     if cancelled() {
-        return Err(ScanError::Io);
+        return Err(ScanError::Cancelled);
     }
     let root_entries = list_dir(root).0;
     let cached = cache_dir.and_then(|dir| load_cache(dir, root));
@@ -539,7 +539,7 @@ fn walk_report(
 
     for task in dir_tasks {
         if cancelled() {
-            return Err(ScanError::Io);
+            return Err(ScanError::Cancelled);
         }
         let (entries, extra_skipped) = list_dir(&task.path);
         skipped += extra_skipped;
@@ -613,11 +613,19 @@ fn walk_report(
             }
         });
         if aborted.load(std::sync::atomic::Ordering::Relaxed) || cancelled() {
-            return Err(ScanError::Io);
+            return Err(if cancelled() {
+                ScanError::Cancelled
+            } else {
+                ScanError::Io
+            });
         }
         for (path_str, dir_mtime, signature, scan) in results.into_inner().unwrap_or_default() {
             let Some(scan) = scan else {
-                return Err(ScanError::Io);
+                return Err(if cancelled() {
+                    ScanError::Cancelled
+                } else {
+                    ScanError::Io
+                });
             };
             items.push(scan.top.clone());
             total_bytes += scan.top.size_bytes;
@@ -802,8 +810,11 @@ mod tests {
         let fourth = analyze_with(&root, || false, Some(&cache_dir)).unwrap();
         assert!(fourth.total_bytes >= 50, "total={}", fourth.total_bytes);
 
-        // Cancelamento continua a devolver erro (sem gravar cache).
-        assert!(analyze_with(&root, || true, Some(&cache_dir)).is_err());
+        // Cancelamento devolve erro tipado (sem gravar cache, sem erro genérico de I/O).
+        assert!(matches!(
+            analyze_with(&root, || true, Some(&cache_dir)),
+            Err(ScanError::Cancelled)
+        ));
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&cache_dir).ok();
     }
