@@ -7,6 +7,7 @@ use crate::core::elevation::{
     self, ActionCapability, ElevatedRunResult, ElevationStatus,
 };
 use crate::core::residuals::RegistryTarget;
+use crate::core::restore_point::RestorePointRequest;
 use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
@@ -20,6 +21,9 @@ pub async fn run_elevated_delete<R: tauri::Runtime>(
     paths: Vec<String>,
     registry_targets: Vec<RegistryTarget>,
     mode: DeleteMode,
+    // M6.1: ponto de restauro a criar antes das remoções (mesmo job elevado →
+    // um único UAC). Opcional: `null` quando a UI não o pede.
+    restore_point: Option<RestorePointRequest>,
 ) -> Result<ElevatedRunResult, String> {
     let total = paths.len() + registry_targets.len();
     let _ = app.emit(
@@ -27,7 +31,7 @@ pub async fn run_elevated_delete<R: tauri::Runtime>(
         DeleteProgress { done: 0, total, path: String::new() },
     );
     let out = tauri::async_runtime::spawn_blocking(move || {
-        let job = elevation::new_job(paths, registry_targets, mode);
+        let job = elevation::new_job(paths, registry_targets, mode, restore_point);
         let result = elevation::run_elevated(job, mode);
         if mode != DeleteMode::Simulate && !result.results.is_empty() {
             let warning = match result.status {

@@ -26,6 +26,9 @@ export const DEFAULT_SETTINGS: Settings = {
   rememberHistory: false,
   history: [],
   schedule: DEFAULT_SCHEDULE,
+  restorePoints: false,
+  restoreMinItems: 50,
+  restoreMinBytes: 1024 * 1024 * 1024,
 };
 
 const LEGACY_KEYS = {

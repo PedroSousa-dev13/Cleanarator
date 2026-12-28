@@ -20,9 +20,11 @@ import {
   type DeleteMode,
   type DevRemoval,
   type RegistryTarget,
+  type RestorePointStatus,
 } from "../api";
 import { DELETE_DIALOG_MESSAGES } from "../i18n/messages";
 import { useLastOperation, type LastOperation } from "./lastOperation";
+import { useSettings } from "./settings";
 
 // ---------- 1) Análise (cache da última varredura por categoria) ----------
 
@@ -111,6 +113,10 @@ interface DeletionPlanState {
   progress: DeleteProgress | null;
   /** Resultados por item após a operação (fase «done»). */
   results: DeleteItemResult[] | null;
+  /** M6.1: resultado do ponto de restauro (quando pedido ao lote elevado). */
+  restorePoint: RestorePointStatus | null;
+  /** M6.1: operação grande marcada externamente (ex.: lote de desinstalação). */
+  largeBatch: boolean;
   /** Caminhos efetivamente apagados na última operação (para re-análise). */
   lastDeletedCount: number;
 
@@ -119,6 +125,8 @@ interface DeletionPlanState {
   setCategoryChecked: (categoryId: string, checked: boolean) => void;
   setMode: (mode: DeleteMode) => void;
   setPermanentConfirmed: (value: boolean) => void;
+  /** M6.1: marcar o próximo diálogo como operação grande (batch uninstall). */
+  requestRestorePointForLargeBatch: (value: boolean) => void;
   openDialog: (contextTitle: string) => void;
   closeDialog: () => void;
   confirm: () => Promise<void>;
@@ -134,6 +142,8 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
   permanentConfirmed: false,
   progress: null,
   results: null,
+  restorePoint: null,
+  largeBatch: false,
   lastDeletedCount: 0,
 
   setCandidates: (input, preselect = true) => {
@@ -184,6 +194,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
 
   setMode: (mode) => set({ mode, permanentConfirmed: false }),
   setPermanentConfirmed: (value) => set({ permanentConfirmed: value }),
+  requestRestorePointForLargeBatch: (value) => set({ largeBatch: value }),
 
   openDialog: (contextTitle) =>
     set((state) =>
@@ -197,6 +208,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
             permanentConfirmed: false,
             progress: null,
             results: null,
+            restorePoint: null,
             contextTitle,
           },
     ),
@@ -210,6 +222,8 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
             phase: "confirming",
             results: null,
             progress: null,
+            restorePoint: null,
+            largeBatch: false,
           },
     ),
 
@@ -275,57 +289,70 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
           }));
         }
       }
-      async function executeElevated(): Promise<DeleteItemResult[]> {
-        if (!adminPaths.length && !adminRegistry.length) return [];
+      async function executeElevated(): Promise<{ results: DeleteItemResult[]; restorePoint: RestorePointStatus | null }> {
+        if (!adminPaths.length && !adminRegistry.length) return { results: [], restorePoint: null };
         try {
+          const settings = useSettings.getState().settings;
+          const totalBytes = targets.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+          const isLarge =
+            get().largeBatch ||
+            targets.length > (settings.restoreMinItems ?? 50) ||
+            totalBytes > (settings.restoreMinBytes ?? 1024 * 1024 * 1024);
+          // M6.1: cria ponto de restauro apenas no mesmo job elevado (1 UAC).
+          const restorePoint =
+            mode !== "simulate" && settings.restorePoints && isLarge
+              ? { description: DELETE_DIALOG_MESSAGES.restorePointDescription(contextTitle) }
+              : null;
           const out = await runElevatedDelete(
             adminPaths,
             adminRegistry,
             mode,
+            restorePoint,
           );
-          return out.results;
+          return { results: out.results, restorePoint: out.restorePoint ?? null };
         } catch {
           const all = [
             ...adminPaths,
             ...adminRegistry.map((target) => registryTargetPath(target)),
           ];
-          return all.map((path) => ({
-            path,
-            status: "failed",
-            freedBytes: 0,
-            sizeBytes: 0,
-            detail: null,
-          }));
+          return {
+            results: all.map((path) => ({
+              path,
+              status: "failed",
+              freedBytes: 0,
+              sizeBytes: 0,
+              detail: null,
+            })),
+            restorePoint: null,
+          };
         }
-      }
-      const results = (
-        await Promise.all([
-          execute(filesystem, (items) =>
-            deleteItems(
-              items.map((item) => item.path),
-              mode,
-            ),
+      }      const [filesystemResults, registryResults, dockerResults, elevated] = await Promise.all([
+        execute(filesystem, (items) =>
+          deleteItems(
+            items.map((item) => item.path),
+            mode,
           ),
-          execute(registry, (items) =>
-            deleteRegistryResiduals(
-              items.map((item) => item.registryTarget!),
-              mode,
-            ),
+        ),
+        execute(registry, (items) =>
+          deleteRegistryResiduals(
+            items.map((item) => item.registryTarget!),
+            mode,
           ),
-          execute(dockerImages, (items) =>
-            deleteDockerImages(
-              items.map((item) => item.path),
-              mode,
-            ),
+        ),
+        execute(dockerImages, (items) =>
+          deleteDockerImages(
+            items.map((item) => item.path),
+            mode,
           ),
-          executeElevated(),
-        ])
-      ).flat();
+        ),
+        executeElevated(),
+      ]);
+      const results = [...filesystemResults, ...registryResults, ...dockerResults, ...elevated.results];
       const deletedCount = results.filter((r) => r.status === "deleted").length;
       useLastOperation
         .getState()
         .record(buildOperation(contextTitle, targets, results));
-      set({ phase: "done", results, lastDeletedCount: deletedCount });
+      set({ phase: "done", results, restorePoint: elevated.restorePoint, lastDeletedCount: deletedCount });
     } catch {
       const results = targets.map(({ path }) => ({
         path,

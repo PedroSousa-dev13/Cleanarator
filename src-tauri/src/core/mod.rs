@@ -13,6 +13,7 @@ pub mod inventory;
 pub mod mft;
 pub mod processes;
 pub mod report;
+pub mod restore_point;
 pub mod settings;
 pub mod residuals;
 pub mod snapshot;

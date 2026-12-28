@@ -15,9 +15,22 @@ use std::path::{Path, PathBuf};
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const MAX_LIST_ITEMS: usize = 500;
+/// M6.1: limiares de «lote grande» (opt-in, por defeito desligado).
+pub const DEFAULT_RESTORE_MIN_ITEMS: u32 = 50;
+pub const DEFAULT_RESTORE_MIN_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
+const MAX_RESTORE_MIN_ITEMS: u32 = 10_000;
+const MAX_RESTORE_MIN_BYTES: u64 = 1024 * 1024 * 1024 * 1024; // 1 TiB
 
 fn default_true() -> bool {
     true
+}
+
+fn default_restore_min_items() -> u32 {
+    DEFAULT_RESTORE_MIN_ITEMS
+}
+
+fn default_restore_min_bytes() -> u64 {
+    DEFAULT_RESTORE_MIN_BYTES
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -44,6 +57,18 @@ pub struct Settings {
     /// M5.2: perfil da limpeza agendada (opt-in explícito, desligado por defeito).
     #[serde(default)]
     pub schedule: ScheduleProfile,
+    /// M6.1: opt-in — criar ponto de restauro antes de operações grandes.
+    /// Por defeito DESLIGADO (predefinição conservadora); campos aditivos com
+    /// `serde(default)`, por isso o `schema_version` permanece 1 (ficheiros
+    /// antigos migram sem quebra — ver testes).
+    #[serde(default)]
+    pub restore_points: bool,
+    /// M6.1: limiar de itens — lote grande quando `itens > restore_min_items`.
+    #[serde(default = "default_restore_min_items")]
+    pub restore_min_items: u32,
+    /// M6.1: limiar de bytes — lote grande quando `bytes > restore_min_bytes`.
+    #[serde(default = "default_restore_min_bytes")]
+    pub restore_min_bytes: u64,
 }
 
 fn current_schema() -> u32 {
@@ -62,6 +87,9 @@ impl Default for Settings {
             remember_history: false,
             history: Vec::new(),
             schedule: ScheduleProfile::default(),
+            restore_points: false,
+            restore_min_items: DEFAULT_RESTORE_MIN_ITEMS,
+            restore_min_bytes: DEFAULT_RESTORE_MIN_BYTES,
         }
     }
 }
@@ -264,6 +292,9 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
         settings.history.truncate(MAX_HISTORY_ITEMS);
     }
     settings.schedule = sanitize_schedule(settings.schedule);
+    // M6.1: limiares de ponto de restauro dentro de limites sanos.
+    settings.restore_min_items = settings.restore_min_items.clamp(1, MAX_RESTORE_MIN_ITEMS);
+    settings.restore_min_bytes = settings.restore_min_bytes.min(MAX_RESTORE_MIN_BYTES);
     settings
 }
 
@@ -604,6 +635,42 @@ mod tests {
         let u = ExclusionList::union(&list, &ExclusionList::new(&["D:\\Extra".into()]));
         assert!(u.is_excluded(r"D:\Extra\a"));
         assert!(u.is_excluded(r"C:\Temp\Foo\a"));
+    }
+
+    #[test]
+    fn restore_point_fields_migrate_additively_and_clamp() {
+        let dir = tmp_dir("restore-m6");
+        let path = dir.join("settings.json");
+        // Ficheiro antigo (pré-M6.1): sem os campos novos → defaults, sem quebra.
+        fs::write(
+            &path,
+            r#"{"schema_version": 1, "developerRoots": ["F:\\P"], "exclusions": ["D:\\Keep"]}"#,
+        )
+        .unwrap();
+        let res = load_from_path(&path);
+        assert_eq!(res.warning, None);
+        assert!(!res.settings.restore_points, "opt-in desligado por defeito");
+        assert_eq!(res.settings.restore_min_items, DEFAULT_RESTORE_MIN_ITEMS);
+        assert_eq!(res.settings.restore_min_bytes, DEFAULT_RESTORE_MIN_BYTES);
+        assert_eq!(res.settings.developer_roots, vec!["F:\\P"], "campos existentes preservados");
+        assert_eq!(res.settings.exclusions, vec!["D:\\Keep"]);
+        assert!(path.exists(), "migração aditiva não mete em quarentena");
+
+        // Roundtrip com valores próprios + clamp dos limiares.
+        let mut s = Settings::default();
+        s.restore_points = true;
+        s.restore_min_items = 0; // clamp para 1
+        s.restore_min_bytes = 5 * 1024 * 1024 * 1024 * 1024; // clamp para 1 TiB
+        let saved = save_to_path(&path, &s).unwrap();
+        assert!(saved.restore_points);
+        assert_eq!(saved.restore_min_items, 1);
+        assert_eq!(saved.restore_min_bytes, MAX_RESTORE_MIN_BYTES);
+        let loaded = load_from_path(&path);
+        assert_eq!(loaded.warning, None);
+        assert!(loaded.settings.restore_points);
+        assert_eq!(loaded.settings.restore_min_items, 1);
+        assert_eq!(loaded.settings.restore_min_bytes, MAX_RESTORE_MIN_BYTES);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
