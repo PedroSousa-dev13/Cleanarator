@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod elevation;
 pub mod inventory;
 pub mod report;
+pub mod restore_point;
 pub mod scan;
 pub mod settings;
 pub mod system_clean;

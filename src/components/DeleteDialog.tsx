@@ -1,6 +1,6 @@
 import { isDemo, type DeleteMode } from "../api";
 import { useWorkspace } from "../state/workspace";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   isDeletablePlanItem,
   useDeletionPlan,
@@ -10,7 +10,10 @@ import {
   DELETE_DIALOG_MESSAGES,
   DELETE_STATUS_MESSAGES,
   DEV_NOT_REMOVABLE_MESSAGES,
+  RESTORE_POINT_MESSAGES,
 } from "../i18n/messages";
+import { useSettings } from "../state/settings";
+import { getRestorePointStatus, type RestorePointStatusReport } from "../api";
 import { isCompletedStatus, resultReasonText } from "../lib/report";
 import { formatSize } from "../lib/format";
 
@@ -34,6 +37,7 @@ export function DeleteDialog() {
     permanentConfirmed,
     progress,
     results,
+    restorePoint,
     closeDialog,
     setMode,
     setPermanentConfirmed,
@@ -253,6 +257,7 @@ export function DeleteDialog() {
               </section>
             )}
 
+            <RestorePointNotice mode={mode} checkedItems={checkedItems} />
             <div className="dialog-buttons">
               <button
                 ref={cancelButtonRef}
@@ -316,6 +321,15 @@ export function DeleteDialog() {
             {uacDeclined && (
               <p className="fail" role="alert">
                 {DELETE_DIALOG_MESSAGES.uacDeclinedBanner}
+              </p>
+            )}
+            {restorePoint && (
+              <p
+                className={restorePoint === "created" ? "ok" : "dim"}
+                role="status"
+              >
+                <strong>{DELETE_DIALOG_MESSAGES.restorePointTitle}: </strong>
+                {restorePointStatusLabel(restorePoint)}
               </p>
             )}
             <p>
@@ -447,5 +461,61 @@ function ItemRow({ item }: { item: PlanItem }) {
         </small>
       )}
     </li>
+  );
+}
+
+function restorePointStatusLabel(status: import("../api").RestorePointStatus): string {
+  if (status === "created") return RESTORE_POINT_MESSAGES.status.created;
+  if (status === "protectionDisabled") return RESTORE_POINT_MESSAGES.status.protectionDisabled;
+  if (status === "adminRequired") return RESTORE_POINT_MESSAGES.status.adminRequired;
+  if (status === "skipped") return RESTORE_POINT_MESSAGES.status.skipped;
+  if (typeof status === "object" && status && "failed" in status) {
+    const f = status.failed;
+    return RESTORE_POINT_MESSAGES.status[f] ?? RESTORE_POINT_MESSAGES.status.checkpointFailed;
+  }
+  return RESTORE_POINT_MESSAGES.status.checkpointFailed;
+}
+
+function RestorePointNotice({
+  mode,
+  checkedItems,
+}: {
+  mode: DeleteMode;
+  checkedItems: PlanItem[];
+}) {
+  const settings = useSettings((s) => s.settings);
+  const [rpStatus, setRpStatus] = useState<RestorePointStatusReport | null>(null);
+  useEffect(() => {
+    if (!settings.restorePoints) return;
+    void getRestorePointStatus().then(setRpStatus).catch(() => setRpStatus(null));
+  }, [settings.restorePoints]);
+
+  const totalBytes = checkedItems.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+  const isLarge =
+    checkedItems.length > (settings.restoreMinItems ?? 50) ||
+    totalBytes > (settings.restoreMinBytes ?? 1024 * 1024 * 1024);
+  const hasAdminSelected = checkedItems.some((item) => item.requiresAdmin);
+
+  if (!isLarge) return null;
+  if (!settings.restorePoints) {
+    return <p className="dim">{RESTORE_POINT_MESSAGES.optInHelp}</p>;
+  }
+  return (
+    <div className="dim" role="status" aria-live="polite">
+      <p>{RESTORE_POINT_MESSAGES.thresholds(settings.restoreMinItems, Math.round((settings.restoreMinBytes / (1024 ** 3)) * 10) / 10)}</p>
+      {mode === "simulate" ? (
+        <p>{RESTORE_POINT_MESSAGES.skippedSimulate}</p>
+      ) : hasAdminSelected ? (
+        <p>{RESTORE_POINT_MESSAGES.willCreate} {RESTORE_POINT_MESSAGES.adminNote}</p>
+      ) : (
+        <p>{RESTORE_POINT_MESSAGES.willCreate}</p>
+      )}
+      {rpStatus?.protection === "disabled" && (
+        <p className="fail">{RESTORE_POINT_MESSAGES.protectionDisabled}</p>
+      )}
+      {rpStatus?.protection === "unknown" && (
+        <p>{RESTORE_POINT_MESSAGES.protectionUnknown}</p>
+      )}
+    </div>
   );
 }

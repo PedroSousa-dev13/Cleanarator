@@ -11,5 +11,9 @@ fn main() {
     if let Some(code) = cleanarator_lib::run_compact_worker_cli_from_env() {
         std::process::exit(code);
     }
+    // M6.1: worker elevado de ponto de restauro (`--restore-point <ficheiro>`).
+    if let Some(code) = cleanarator_lib::run_restore_point_worker_cli_from_env() {
+        std::process::exit(code);
+    }
     cleanarator_lib::run()
 }

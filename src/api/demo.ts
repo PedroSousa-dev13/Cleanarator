@@ -60,6 +60,9 @@ const demoSettings: Settings = {
   exclusions: [],
   rememberHistory: false,
   history: [],
+  restorePoints: false,
+  restoreMinItems: 50,
+  restoreMinBytes: 1024 * 1024 * 1024,
 };
 
 const normKey = (value: string) =>
@@ -87,6 +90,9 @@ function sanitizeDemoSettings(input: Settings): Settings {
     exclusions: cleanList(input.exclusions),
     rememberHistory: input.rememberHistory,
     history: input.history.slice(0, 20),
+    restorePoints: !!input.restorePoints,
+    restoreMinItems: Number.isFinite(input.restoreMinItems) ? Math.max(1, Math.round(input.restoreMinItems)) : 50,
+    restoreMinBytes: Number.isFinite(input.restoreMinBytes) ? Math.max(0, Math.round(input.restoreMinBytes)) : 1024 * 1024 * 1024,
   };
 }
 
@@ -501,19 +507,43 @@ export async function removeDocker(
   });
 }
 
+export async function getRestorePointStatus(): Promise<import("./commands").RestorePointStatusReport> {
+  return {
+    protection: "enabled",
+    featureEnabled: demoSettings.restorePoints,
+    requiresAdmin: true,
+    minItems: demoSettings.restoreMinItems,
+    minBytes: demoSettings.restoreMinBytes,
+    sessionIntervalMinutes: 1440,
+  };
+}
+
+export async function createRestorePoint(
+  _description: string,
+): Promise<import("./commands").RestorePointStatus> {
+  if (!demoSettings.restorePoints) return "skipped";
+  return "created";
+}
+
 export async function elevatedDelete(
   paths: string[],
   registryTargets: RegistryTarget[],
   mode: DeleteMode,
+  restorePoint?: { description: string } | null,
 ): Promise<ElevatedRunResult> {
   if (mode === "simulate") {
-    return { status: "invalidJob", results: [] };
+    return { status: "invalidJob", results: [], restorePoint: null };
   }
+  const restoreOutcome = restorePoint
+    ? demoSettings.restorePoints
+      ? ("created" as const)
+      : ("skipped" as const)
+    : null;
   const results = [
     ...(await remove(paths, mode)),
     ...(await removeRegistry(registryTargets, mode)),
   ];
-  return { status: "completed", results };
+  return { status: "completed", results, restorePoint: restoreOutcome };
 }
 
 export async function actionCapabilities(): Promise<ActionCapability[]> {

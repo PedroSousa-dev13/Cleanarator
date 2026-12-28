@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { isDemo, exportDiagnostics } from "../api";
+import { isDemo, exportDiagnostics, getRestorePointStatus } from "../api";
+import type { RestorePointStatusReport } from "../api";
 import { Screen } from "../components/Screen";
 import { useCurrentView } from "../state/useCurrentView";
 import { useSettings } from "../state/settings";
@@ -61,6 +62,10 @@ export function SettingsScreen() {
   const [exportState, setExportState] = useState<
     { kind: "idle" } | { kind: "saving" } | { kind: "done"; text: string } | { kind: "error" }
   >({ kind: "idle" });
+  const [restoreStatus, setRestoreStatus] = useState<RestorePointStatusReport | null>(null);
+  useEffect(() => {
+    void getRestorePointStatus().then(setRestoreStatus).catch(() => setRestoreStatus(null));
+  }, []);
 
   function handleRetentionChange(checked: boolean) {
     if (
@@ -172,6 +177,33 @@ export function SettingsScreen() {
                 onChange={() => toggle("automatic")}
               />
             </label>
+
+            <section className="panel report-categories" aria-live="polite">
+              <h3>{SETTINGS_MESSAGES.restorePointSectionTitle}</h3>
+              <p className="dim">{SETTINGS_MESSAGES.restorePointSectionHelp}</p>
+              <label>
+                {SETTINGS_MESSAGES.restorePointToggle}
+                <input
+                  type="checkbox"
+                  checked={settings.restorePoints}
+                  onChange={(e) => void saveSettingsStore({ restorePoints: e.target.checked })}
+                />
+              </label>
+              <p className="dim">
+                {SETTINGS_MESSAGES.restorePointProtection}: {restoreStatus?.protection === "enabled"
+                  ? SETTINGS_MESSAGES.restorePointProtectionEnabled
+                  : restoreStatus?.protection === "disabled"
+                    ? SETTINGS_MESSAGES.restorePointProtectionDisabled
+                    : SETTINGS_MESSAGES.restorePointProtectionUnknown}
+              </p>
+              {restoreStatus?.protection === "disabled" && (
+                <p className="fail" role="status">{SETTINGS_MESSAGES.restorePointProtectionDisabledHelp}</p>
+              )}
+              <p className="dim">{SETTINGS_MESSAGES.restorePointAdminNote}</p>
+              <p className="dim">
+                {SETTINGS_MESSAGES.restorePointThresholds(settings.restoreMinItems, Math.round((settings.restoreMinBytes / (1024 ** 3)) * 10) / 10)}
+              </p>
+            </section>
             <p className="dim">{SETTINGS_MESSAGES.settingsFileNote}</p>
           </>
         )}

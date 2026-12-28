@@ -23,6 +23,10 @@ use crate::core::delete::{
 use crate::core::delete::blocklist::Blocklist;
 use crate::core::install_guard;
 use crate::core::residuals::{RegistryTarget, delete_registry_residuals};
+use crate::core::restore_point::{
+    self, ProtectionProbe, ProtectionState, RestorePointRequest, RestorePointRunner,
+    RestorePointStatus,
+};
 use crate::core::settings::{self, ExclusionList};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -143,6 +147,10 @@ pub struct ElevatedJob {
     /// definições em disco — nunca basta omitir este campo para contornar).
     #[serde(default)]
     pub exclusions: Vec<String>,
+    /// M6.1: ponto de restauro a criar ANTES das remoções (mesmo job elevado →
+    /// um único UAC). O worker revalida a descrição e a proteção do Sistema.
+    #[serde(default)]
+    pub restore_point: Option<RestorePointRequest>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -150,6 +158,10 @@ pub struct ElevatedJob {
 pub struct ElevatedJobResult {
     pub id: String,
     pub results: Vec<DeleteItemResult>,
+    /// M6.1: desfecho tipado do ponto de restauro (só quando pedido no job).
+    /// `serde(default)` mantém compatibilidade com resultados antigos.
+    #[serde(default)]
+    pub restore_point: Option<RestorePointStatus>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -168,12 +180,15 @@ pub enum ElevationStatus {
 pub struct ElevatedRunResult {
     pub status: ElevationStatus,
     pub results: Vec<DeleteItemResult>,
+    /// M6.1: desfecho tipado do ponto de restauro (só quando pedido no job).
+    pub restore_point: Option<RestorePointStatus>,
 }
 
 pub fn new_job(
     paths: Vec<String>,
     registry_targets: Vec<RegistryTarget>,
     mode: DeleteMode,
+    restore_point: Option<RestorePointRequest>,
 ) -> ElevatedJob {
     ElevatedJob {
         version: JOB_VERSION,
@@ -182,6 +197,11 @@ pub fn new_job(
         registry_targets,
         mode,
         exclusions: Vec::new(),
+        // A descrição é sanitizada no núcleo — o Rust é a fonte de verdade do
+        // que corre no worker (texto PT-PT vem da UI via messages.ts).
+        restore_point: restore_point.map(|request| RestorePointRequest {
+            description: crate::core::restore_point::sanitize_description(&request.description),
+        }),
     }
 }
 
@@ -210,6 +230,13 @@ pub fn validate_job(job: &ElevatedJob) -> bool {
     let total = job.paths.len() + job.registry_targets.len();
     if total == 0 || total > MAX_ITEMS_PER_JOB {
         return false;
+    }
+    // M6.1: o worker revalida a descrição do ponto de restauro (job adulterado
+    // ou antigo não consegue injetar comandos via descrição).
+    if let Some(request) = &job.restore_point {
+        if !restore_point::is_valid_description(&request.description) {
+            return false;
+        }
     }
     job.paths.iter().all(|p| {
         let trimmed = p.trim();
@@ -385,7 +412,8 @@ pub fn run_elevated_with<L: ElevatedLauncher>(
             let _ = fs::remove_file(&result_file);
             return ElevatedRunResult {
                 status: ElevationStatus::Completed,
-                results: out,
+                results: out.results,
+                restore_point: out.restore_point,
             };
         }
         if _handle.has_exited() {
@@ -396,7 +424,8 @@ pub fn run_elevated_with<L: ElevatedLauncher>(
                 let _ = fs::remove_file(&result_file);
                 return ElevatedRunResult {
                     status: ElevationStatus::Completed,
-                    results: out,
+                    results: out.results,
+                    restore_point: out.restore_point,
                 };
             }
             let _ = fs::remove_file(&job_file);
@@ -415,7 +444,7 @@ fn read_valid_result(
     result_file: &Path,
     expected_id: &str,
     expected_count: usize,
-) -> Option<Vec<DeleteItemResult>> {
+) -> Option<ElevatedJobResult> {
     if crate::core::scan::plain_metadata(result_file).is_err() {
         return None;
     }
@@ -424,7 +453,7 @@ fn read_valid_result(
     if parsed.id != expected_id || parsed.results.len() != expected_count {
         return None;
     }
-    Some(parsed.results)
+    Some(parsed)
 }
 
 fn failed_run(status: ElevationStatus, job: &ElevatedJob) -> ElevatedRunResult {
@@ -449,16 +478,55 @@ fn failed_run(status: ElevationStatus, job: &ElevatedJob) -> ElevatedRunResult {
         .chain(registry_paths.iter())
         .map(|item| make_result(item, DeleteStatus::Failed, 0, 0, Some(reason), None))
         .collect();
-    ElevatedRunResult { status, results }
+    // Sem worker → o ponto de restauro nunca foi tentado (`None`, não falha
+    // silenciada: os itens já carries o motivo tipado da elevação).
+    ElevatedRunResult {
+        status,
+        results,
+        restore_point: None,
+    }
 }
 
 // ---------- Execução do job (no processo elevado) ----------
 
-/// Executa o job validado com revalidação completa do núcleo (blocklist,
-/// allowlist do registo e `reg export`). Nunca executa comandos livres.
-pub fn execute_job(job: &ElevatedJob) -> Result<Vec<DeleteItemResult>, ()> {
+/// Caminho do worker elevado (M6.1): revalida o job, cria o ponto de restauro
+/// pedido ANTES das remoções e executa as remoções com revalidação completa do
+/// núcleo (blocklist, allowlist do registo e `reg export`). Nunca executa
+/// comandos livres. `runner` e `probe` são injetáveis — os testes nunca correm
+/// PowerShell real nem dependem do registo real para o restauro.
+///
+/// A falha do ponto de restauro NUNCA bloqueia as remoções confirmadas: o
+/// desfecho tipado vai no resultado e a UI mostra-o (a rede de segurança não
+/// é um bloqueio opaco — o aviso já foi dado antes do clique).
+pub fn execute_worker_job(
+    job: &ElevatedJob,
+    runner: &mut dyn RestorePointRunner,
+    probe: &dyn ProtectionProbe,
+) -> Result<(Vec<DeleteItemResult>, Option<RestorePointStatus>), ()> {
+    // Revalidação antes de qualquer efeito (mesmo com job adulterado).
+    if !validate_job(job) {
+        return Err(());
+    }
+    let restore_outcome = match &job.restore_point {
+        Some(request) => {
+            let state = probe.state();
+            let status = match state {
+                // Proteção desativada entre a UI e o worker: estado tipado;
+                // as remoções procedem (o aviso já foi dado na UI).
+                ProtectionState::Disabled => RestorePointStatus::ProtectionDisabled,
+                // `Unknown` também tenta: o Checkpoint-Computer é o sinal
+                // definitivo e devolve estado tipado se o Windows recusar.
+                ProtectionState::Enabled | ProtectionState::Unknown => {
+                    restore_point::run_checkpoint(runner, &request.description)
+                }
+            };
+            Some(status)
+        }
+        None => None,
+    };
     let disk = settings::load_current().settings;
-    execute_job_with_exclusions(job, &ExclusionList::from_settings(&disk))
+    let results = execute_job_with_exclusions(job, &ExclusionList::from_settings(&disk))?;
+    Ok((results, restore_outcome))
 }
 
 /// Executa o job aplicando a união das exclusões embutidas no job com as
@@ -541,8 +609,17 @@ pub fn run_job_file_and_write_result(job_file: &Path) -> io::Result<()> {
     }
     let bytes = fs::read(job_file)?;
     let job: ElevatedJob = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    let results = execute_job(&job).map_err(|_| io::Error::other("invalid job"))?;
-    let out = ElevatedJobResult { id: job.id, results };
+    let (results, restore_point) = execute_worker_job(
+        &job,
+        &mut restore_point::SystemRunner,
+        &restore_point::SystemProbe,
+    )
+    .map_err(|_| io::Error::other("invalid job"))?;
+    let out = ElevatedJobResult {
+        id: job.id,
+        results,
+        restore_point,
+    };
     write_json_atomic(&result_file_for(job_file), &out)
 }
 
@@ -744,7 +821,7 @@ mod tests {
                 Err(LaunchError::LaunchFailed)
             }
         }
-        let job = new_job(vec![r"C:\Temp\a.txt".into()], vec![], DeleteMode::Simulate);
+        let job = new_job(vec![r"C:\Temp\a.txt".into()], vec![], DeleteMode::Simulate, None);
         let out = run_elevated_with(job, &o, &CountingLauncher(counter));
         assert_eq!(out.status, ElevationStatus::InvalidJob);
         assert_eq!(launches.load(Ordering::SeqCst), 0, "Simulate nunca lança elevado");
@@ -773,6 +850,7 @@ mod tests {
             vec![victim.to_string_lossy().into_owned()],
             vec![],
             DeleteMode::Permanent,
+            None,
         );
         let out = run_elevated_with(job, &o, &SyncWorkerLauncher);
         assert_eq!(out.status, ElevationStatus::Completed, "{out:?}");
@@ -796,7 +874,7 @@ mod tests {
             }
         }
         let target = r"C:\Windows\Temp\synthetic-never-touched.tmp".to_string();
-        let job = new_job(vec![target.clone()], vec![], DeleteMode::Permanent);
+        let job = new_job(vec![target.clone()], vec![], DeleteMode::Permanent, None);
         let out = run_elevated_with(job, &o, &DecliningLauncher);
         assert_eq!(out.status, ElevationStatus::UacDeclined);
         assert_eq!(out.results.len(), 1);
@@ -829,7 +907,7 @@ mod tests {
             }
         }
         let start = Instant::now();
-        let job = new_job(vec![r"C:\Windows\Temp\synthetic-never.tmp".into()], vec![], DeleteMode::Permanent);
+        let job = new_job(vec![r"C:\Windows\Temp\synthetic-never.tmp".into()], vec![], DeleteMode::Permanent, None);
         let out = run_elevated_with(job, &o, &HangingLauncher(handle_dropped.clone()));
         assert_eq!(out.status, ElevationStatus::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(5), "não fica pendurado");
@@ -849,7 +927,7 @@ mod tests {
             }
         }
         let start = Instant::now();
-        let job = new_job(vec![r"C:\Windows\Temp\synthetic-never.tmp".into()], vec![], DeleteMode::Permanent);
+        let job = new_job(vec![r"C:\Windows\Temp\synthetic-never.tmp".into()], vec![], DeleteMode::Permanent, None);
         let out = run_elevated_with(job, &o, &CrashLauncher);
         assert_eq!(out.status, ElevationStatus::WorkerFailed);
         assert!(start.elapsed() < Duration::from_secs(2));
@@ -866,6 +944,7 @@ mod tests {
             vec![r"C:\Windows".to_string(), r"relativo\file.txt".to_string()],
             vec![protected_key],
             DeleteMode::Permanent,
+            None,
         );
         // Caminho relativo falha validate_job (nem chega a executar).
         assert!(execute_job_with_exclusions(&job, &ExclusionList::default()).is_err());
@@ -877,6 +956,7 @@ mod tests {
                 path: r"HKCU\Software\OutraChave".to_string(),
             }],
             DeleteMode::Permanent,
+            None,
         );
         let results = execute_job_with_exclusions(&job2, &ExclusionList::default()).unwrap();
         assert_eq!(results[0].status, DeleteStatus::Protected);
@@ -884,7 +964,7 @@ mod tests {
         assert!(Path::new(r"C:\Windows").exists());
 
         // Job de versão desconhecida é recusado.
-        let mut bad_version = new_job(vec![r"C:\Temp\a".into()], vec![], DeleteMode::Permanent);
+        let mut bad_version = new_job(vec![r"C:\Temp\a".into()], vec![], DeleteMode::Permanent, None);
         bad_version.version = 999;
         assert!(execute_job_with_exclusions(&bad_version, &ExclusionList::default()).is_err());
         fs::remove_dir_all(&tmp("noop")).ok();
@@ -905,6 +985,7 @@ mod tests {
             ],
             vec![],
             DeleteMode::Permanent,
+            None,
         );
         job.exclusions = vec![f1.to_string_lossy().into_owned()];
         let disk = ExclusionList::new(&[f2.to_string_lossy().into_owned()]);
@@ -916,6 +997,202 @@ mod tests {
             assert_eq!(r.reason, Some(DeleteReason::ExcludedByUser));
         }
         assert!(f1.exists() && f2.exists(), "excluído nunca apagado mesmo no processo elevado");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Runner falso que garante a ORDEM: corre só se a vítima ainda existir
+    /// (prova que o checkpoint é criado antes das remoções). Nunca corre
+    /// PowerShell real.
+    struct OrderRunner {
+        victim: PathBuf,
+        programs: Vec<String>,
+        outcome: (bool, Option<i32>),
+    }
+
+    impl RestorePointRunner for OrderRunner {
+        fn run(&mut self, program: &str, args: &[String], _: u64) -> (bool, Option<i32>) {
+            self.programs.push(program.to_string());
+            assert!(
+                self.victim.exists(),
+                "o ponto de restauro tem de ser criado ANTES das remoções"
+            );
+            assert!(args.iter().any(|a| a.contains("Checkpoint-Computer")));
+            self.outcome
+        }
+    }
+
+    struct NoCheckpointRunner;
+
+    impl RestorePointRunner for NoCheckpointRunner {
+        fn run(&mut self, _: &str, _: &[String], _: u64) -> (bool, Option<i32>) {
+            panic!("neste caminho o runner nunca pode correr");
+        }
+    }
+
+    #[test]
+    fn worker_creates_restore_point_before_deletes() {
+        let dir = tmp("restore-order");
+        let victim = dir.join("lote-grande.txt");
+        fs::write(&victim, b"123456").unwrap();
+        let job = new_job(
+            vec![victim.to_string_lossy().into_owned()],
+            vec![],
+            DeleteMode::Permanent,
+            Some(RestorePointRequest {
+                description: "Cleanarator: limpeza antes de 60 itens".into(),
+            }),
+        );
+        let mut runner = OrderRunner {
+            victim: victim.clone(),
+            programs: Vec::new(),
+            outcome: (true, Some(0)),
+        };
+        let (results, outcome) = execute_worker_job(
+            &job,
+            &mut runner,
+            &restore_point::FixedProbe(ProtectionState::Enabled),
+        )
+        .unwrap();
+        assert_eq!(outcome, Some(RestorePointStatus::Created));
+        assert_eq!(runner.programs, vec!["powershell.exe".to_string()]);
+        assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert!(!victim.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn checkpoint_failure_does_not_block_confirmed_deletes() {
+        // A rede de segurança nunca é um bloqueio opaco: falha tipada + o
+        // lote confirmado procede.
+        let dir = tmp("restore-fail");
+        let victim = dir.join("procede.txt");
+        fs::write(&victim, b"1234").unwrap();
+        let job = new_job(
+            vec![victim.to_string_lossy().into_owned()],
+            vec![],
+            DeleteMode::Permanent,
+            Some(RestorePointRequest { description: "Cleanarator: teste".into() }),
+        );
+        let mut runner = OrderRunner {
+            victim: victim.clone(),
+            programs: Vec::new(),
+            outcome: (false, Some(1)),
+        };
+        let (results, outcome) = execute_worker_job(
+            &job,
+            &mut runner,
+            &restore_point::FixedProbe(ProtectionState::Enabled),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Some(RestorePointStatus::Failed(restore_point::RestorePointFailure::CheckpointFailed))
+        );
+        assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert!(!victim.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn disabled_protection_reports_typed_state_and_deletes_proceed() {
+        let dir = tmp("restore-disabled");
+        let victim = dir.join("vitima.txt");
+        fs::write(&victim, b"1234").unwrap();
+        let job = new_job(
+            vec![victim.to_string_lossy().into_owned()],
+            vec![],
+            DeleteMode::Permanent,
+            Some(RestorePointRequest { description: "Cleanarator: teste".into() }),
+        );
+        let mut never = NoCheckpointRunner;
+        let (results, outcome) = execute_worker_job(
+            &job,
+            &mut never,
+            &restore_point::FixedProbe(ProtectionState::Disabled),
+        )
+        .unwrap();
+        assert_eq!(outcome, Some(RestorePointStatus::ProtectionDisabled));
+        assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert!(!victim.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_restore_description_rejects_the_whole_job() {
+        let mut job = new_job(
+            vec![r"C:\Temp\a.txt".to_string()],
+            vec![],
+            DeleteMode::Permanent,
+            None,
+        );
+        job.restore_point = Some(RestorePointRequest { description: "   ".into() });
+        assert!(!validate_job(&job), "descrição vazia recusa o job inteiro");
+        let mut never = NoCheckpointRunner;
+        assert!(
+            execute_worker_job(
+                &job,
+                &mut never,
+                &restore_point::FixedProbe(ProtectionState::Enabled)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn restore_point_request_is_camel_case_and_old_results_still_parse() {
+        let job = new_job(
+            vec![r"C:\Temp\a.txt".to_string()],
+            vec![],
+            DeleteMode::Permanent,
+            Some(RestorePointRequest {
+                description: "Cleanarator: teste 'com aspas'".into(),
+            }),
+        );
+        // A descrição é sanitizada no núcleo (aspas removidas) e viaja em
+        // camelCase — o contrato que a UI/enviam.
+        let value = serde_json::to_value(&job).unwrap();
+        assert_eq!(
+            value["restorePoint"]["description"],
+            serde_json::json!("Cleanarator: teste com aspas")
+        );
+        // Resultado ANTIGO (sem restorePoint) continua a desserializar.
+        let old: ElevatedJobResult = serde_json::from_value(serde_json::json!({
+            "id": job.id, "results": []
+        }))
+        .unwrap();
+        assert_eq!(old.restore_point, None);
+        // Resultado novo com estado tipado externally tagged.
+        let new: ElevatedJobResult = serde_json::from_value(serde_json::json!({
+            "id": job.id, "results": [], "restorePoint": { "failed": "checkpointFailed" }
+        }))
+        .unwrap();
+        assert_eq!(
+            new.restore_point,
+            Some(RestorePointStatus::Failed(restore_point::RestorePointFailure::CheckpointFailed))
+        );
+    }
+
+    #[test]
+    fn failed_elevation_reports_no_restore_point_attempt() {
+        let dir = tmp("restore-uac");
+        let o = opts(&dir, 1000);
+        struct DecliningLauncher;
+        impl ElevatedLauncher for DecliningLauncher {
+            fn launch(&self, _: &Path, _: &Path) -> Result<Box<dyn ProcessHandle>, LaunchError> {
+                Err(LaunchError::UacDeclined)
+            }
+        }
+        let job = new_job(
+            vec![r"C:\Windows\Temp\synthetic-never.tmp".to_string()],
+            vec![],
+            DeleteMode::Permanent,
+            Some(RestorePointRequest { description: "Cleanarator: teste".into() }),
+        );
+        let out = run_elevated_with(job, &o, &DecliningLauncher);
+        assert_eq!(out.status, ElevationStatus::UacDeclined);
+        // Sem worker → restauro nunca tentado: `None`, não falha silenciada
+        // (os itens já trazem o motivo tipado da elevação).
+        assert_eq!(out.restore_point, None);
         fs::remove_dir_all(&dir).ok();
     }
 

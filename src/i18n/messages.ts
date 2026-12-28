@@ -655,6 +655,37 @@ export const REPORT_MESSAGES = {
   exportErrorIo: "Não foi possível escrever o ficheiro.",
 };
 
+export const RESTORE_POINT_MESSAGES = {
+  title: "Ponto de restauro",
+  optInLabel: "Criar ponto de restauro antes de operações grandes",
+  optInHelp:
+    "Quando ativo, o Cleanarator tenta criar um ponto de restauro do Windows antes de desinstalações em lote e de limpezas grandes (acima do limiar). Requer administrador e a Proteção do Sistema ativa.",
+  protectionEnabled: "Proteção do Sistema: ativa.",
+  protectionDisabled:
+    "Proteção do Sistema: desativada. O Windows não irá criar pontos de restauro até ativares a proteção.",
+  protectionUnknown:
+    "Proteção do Sistema: não foi possível confirmar. O Cleanarator só saberá ao tentar criar o ponto.",
+  adminNote: "Criar um ponto de restauro pede administrador (um único pedido UAC).",
+  thresholds: (items: number, gb: number) =>
+    `Considera-se operação grande: mais de ${items} itens ou mais de ${gb} GB selecionados.`,
+  willCreate:
+    "Será criado um ponto de restauro antes desta operação (pode pedir administrador).",
+  skippedSimulate: "Modo Simular: não é criado ponto de restauro.",
+  status: {
+    created: "Ponto de restauro criado.",
+    protectionDisabled:
+      "Ponto de restauro não criado: a Proteção do Sistema está desativada.",
+    adminRequired: "Ponto de restauro não criado: é necessário administrador.",
+    skipped: "Ponto de restauro não foi criado (opção desligada).",
+    uacDeclined: "Ponto de restauro não criado: o pedido de administrador foi recusado.",
+    timedOut: "Ponto de restauro não criado: tempo esgotado.",
+    launchFailed: "Ponto de restauro não criado: não foi possível iniciar o processo elevado.",
+    workerFailed: "Ponto de restauro não criado: falha no processo elevado.",
+    checkpointFailed:
+      "Ponto de restauro não criado: o Windows recusou a criação (verifica a Proteção do Sistema).",
+  },
+};
+
 export const DELETE_DIALOG_MESSAGES = {
   defaultTitle: "Confirmar eliminação",
   summary: (count: number, size: string) =>
@@ -719,6 +750,8 @@ export const DELETE_DIALOG_MESSAGES = {
   fallbackBadge: "Destino/motivo",
   uacDeclinedBanner:
     "A elevação do UAC foi recusada: nenhum dos itens de administrador foi alterado.",
+  restorePointDescription: (context: string) => 'Cleanarator: antes de ' + context,
+  restorePointTitle: 'Ponto de restauro',
 };
 
 export const DISK_MESSAGES = {
@@ -886,6 +919,17 @@ export const SETTINGS_MESSAGES = {
     "Depois de guardares, os itens cobertos aparecem nas análises como não selecionáveis com o motivo «Excluído». Podes remover uma exclusão aqui a qualquer momento.",
   settingsFileNote:
     "As definições ficam guardadas em %APPDATA%\\Cleanarator\\settings.json.",
+  restorePointSectionTitle: RESTORE_POINT_MESSAGES.title,
+  restorePointSectionHelp: RESTORE_POINT_MESSAGES.optInHelp,
+  restorePointToggle: RESTORE_POINT_MESSAGES.optInLabel,
+  restorePointProtection: "Proteção do Sistema",
+  restorePointProtectionEnabled: RESTORE_POINT_MESSAGES.protectionEnabled,
+  restorePointProtectionDisabled: RESTORE_POINT_MESSAGES.protectionDisabled,
+  restorePointProtectionUnknown: RESTORE_POINT_MESSAGES.protectionUnknown,
+  restorePointProtectionDisabledHelp:
+    "Ativa a Proteção do Sistema nas Definições de Sistema do Windows para permitir a criação de pontos de restauro.",
+  restorePointAdminNote: RESTORE_POINT_MESSAGES.adminNote,
+  restorePointThresholds: RESTORE_POINT_MESSAGES.thresholds,
 };
 
 export const DIAGNOSTICS_MESSAGES = {

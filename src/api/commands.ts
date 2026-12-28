@@ -160,9 +160,40 @@ export type ElevationStatus =
   | "workerFailed"
   | "invalidJob";
 
+// M6.1 — Ponto de restauro (opt-in, antes de operações grandes)
+export type ProtectionState = "enabled" | "disabled" | "unknown";
+export type RestorePointFailure =
+  | "uacDeclined"
+  | "timedOut"
+  | "launchFailed"
+  | "workerFailed"
+  | "checkpointFailed";
+
+export type RestorePointStatus =
+  | "created"
+  | "protectionDisabled"
+  | "adminRequired"
+  | "skipped"
+  | { failed: RestorePointFailure };
+
+export interface RestorePointStatusReport {
+  protection: ProtectionState;
+  featureEnabled: boolean;
+  requiresAdmin: boolean;
+  minItems: number;
+  minBytes: number;
+  sessionIntervalMinutes: number | null;
+}
+
+export interface RestorePointRequest {
+  description: string;
+}
+
 export interface ElevatedRunResult {
   status: ElevationStatus;
   results: DeleteItemResult[];
+  /** M6.1: desfecho tipado do ponto de restauro (só quando pedido). */
+  restorePoint?: RestorePointStatus | null;
 }
 
 export interface DeleteProgressEvent {
@@ -256,12 +287,14 @@ export function runElevatedDelete(
   paths: string[],
   registryTargets: RegistryTarget[],
   mode: DeleteMode,
+  restorePoint?: { description: string } | null,
 ): Promise<ElevatedRunResult> {
-  if (isDemo) return demo.elevatedDelete(paths, registryTargets, mode);
+  if (isDemo) return demo.elevatedDelete(paths, registryTargets, mode, restorePoint);
   return invoke<ElevatedRunResult>("run_elevated_delete", {
     paths,
     registryTargets,
     mode,
+    restorePoint: restorePoint ?? null,
   });
 }
 
@@ -516,6 +549,10 @@ export interface Settings {
   rememberHistory: boolean;
   /** Histórico persistido em JSON — validado com type guard ao ler na store. */
   history: unknown[];
+  /** M6.1: ponto de restauro antes de operações grandes (opt-in, por defeito desligado). */
+  restorePoints: boolean;
+  restoreMinItems: number;
+  restoreMinBytes: number;
 }
 
 export type SettingsWarning = "corruptedReset" | "unknownSchemaReset";
@@ -533,6 +570,20 @@ export function loadSettings(): Promise<SettingsLoadResult> {
 export function saveSettings(settings: Settings): Promise<Settings> {
   if (isDemo) return demo.saveSettings(settings);
   return invoke<Settings>("save_settings", { settings });
+}
+
+// M6.1: Ponto de restauro
+
+export function getRestorePointStatus(): Promise<RestorePointStatusReport> {
+  if (isDemo) return demo.getRestorePointStatus();
+  return invoke<RestorePointStatusReport>("get_restore_point_status");
+}
+
+export function createRestorePoint(
+  description: string,
+): Promise<RestorePointStatus> {
+  if (isDemo) return demo.createRestorePoint(description);
+  return invoke<RestorePointStatus>("create_restore_point", { description });
 }
 
 // M0.5: Diagnóstico exportável

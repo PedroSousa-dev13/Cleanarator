@@ -15,6 +15,12 @@ pub fn run_compact_worker_cli_from_env() -> Option<i32> {
     core::vhdx::parse_compact_worker_cli(&args)
 }
 
+/// M6.1: worker headless de ponto de restauro (`--restore-point <ficheiro>`).
+pub fn run_restore_point_worker_cli_from_env() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    core::restore_point::parse_restore_point_worker_cli(&args)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -41,6 +47,8 @@ pub fn run() {
             commands::diagnostics::export_diagnostics,
             commands::elevation::get_action_capabilities,
             commands::elevation::run_elevated_delete,
+            commands::restore_point::get_restore_point_status,
+            commands::restore_point::create_restore_point,
             commands::inventory::list_installed_programs,
             commands::report::export_report_csv,
             commands::uninstall::uninstall_program,
