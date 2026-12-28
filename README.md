@@ -1,15 +1,15 @@
-# Cleanarator · 0.2.0-beta.6
+# Cleanarator · 0.2.0-beta.7
 
 O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco com limpeza direta. A interface está em português de Portugal.
 
-**[Descarregar beta.6 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.6)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
+**[Descarregar beta.7 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.7)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
 
 ## Instalar a beta
 
-Na página da release `v0.2.0-beta.6`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
+Na página da release `v0.2.0-beta.7`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
 
-- `Cleanarator_0.2.0-beta.6_x64-setup.exe` (NSIS)
-- `Cleanarator_0.2.0-beta.6_x64_pt-PT.msi` (MSI)
+- `Cleanarator_0.2.0-beta.7_x64-setup.exe` (NSIS)
+- `Cleanarator_0.2.0-beta.7_x64_pt-PT.msi` (MSI)
 
 Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a partir de uma tag protegida, mas **não têm assinatura digital** — o Windows SmartScreen pode mostrar um aviso. Recomenda-se testar primeiro numa máquina virtual.
 
@@ -17,7 +17,7 @@ Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a
 2. Na pasta de transferências, abre o PowerShell e compara o hash com o valor em `SHA256SUMS.txt`:
 
    ```powershell
-   (Get-FileHash .\Cleanarator_0.2.0-beta.6_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\Cleanarator_0.2.0-beta.7_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
 3. Se não coincidir, não executes o instalador. Se coincidir, abre-o e segue o assistente.
@@ -58,7 +58,7 @@ Os valores são estimativas, não uma garantia de espaço recuperável. No Devel
 
 ## Segurança e recuperação
 
-_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M6.1, incluindo limpeza direta no mapa de disco, limpeza por aplicação, agendamento e ponto de restauro opcional) está incluído na beta.6._
+_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M6.1, incluindo limpeza direta no mapa de disco, limpeza por aplicação, agendamento e ponto de restauro opcional) está incluído na beta.7._
 
 Na branch atual, o diálogo de confirmação oferece três modos de remoção:
 
