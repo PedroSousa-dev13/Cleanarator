@@ -8,7 +8,11 @@ use crate::core::scan::entry_size;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Modo de remoção (M0.2). Predefinição da UI: `Recycle` para ficheiros.
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,9 +113,198 @@ impl<F: FnMut(&Path) -> RecycleOutcome> Recycler for F {
     }
 }
 
+/// Intervalo mínimo entre eventos `delete:progress` (evita 61k eventos Tauri
+/// e 61k renders React em limpezas grandes).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+struct ProgressThrottle {
+    last: Instant,
+    last_done: usize,
+}
+
+impl ProgressThrottle {
+    fn new() -> Self {
+        Self { last: Instant::now(), last_done: 0 }
+    }
+
+    fn emit<F: FnMut(DeleteProgress)>(
+        &mut self,
+        done: usize,
+        total: usize,
+        path: &str,
+        on_progress: &mut F,
+    ) {
+        if done == total || (done > self.last_done && self.last.elapsed() >= PROGRESS_INTERVAL) {
+            on_progress(DeleteProgress {
+                done,
+                total,
+                path: path.to_string(),
+            });
+            self.last = Instant::now();
+            self.last_done = done;
+        }
+    }
+}
+
+fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 16)
+}
+
+/// Executa `count` tarefas num pool limitado, mantendo a ordem exata dos
+/// resultados. `progress` é `Some((total, base_done))` quando a fase reporta
+/// progresso sobre o total global da operação.
+fn parallel_map<T, R, W, F>(
+    count: usize,
+    shared: &T,
+    work: W,
+    progress: Option<(usize, usize)>,
+    on_progress: &mut F,
+) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    W: Fn(usize, &T) -> R + Sync + Send,
+    F: FnMut(DeleteProgress) + Send,
+{
+    if count == 0 {
+        return Vec::new();
+    }
+    let slots: Vec<Mutex<Option<R>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let slots_ref = &slots;
+    let work = &work;
+    let next = &AtomicUsize::new(0);
+    let done = &AtomicUsize::new(0);
+    thread::scope(|scope| {
+        if let Some((total, base_done)) = progress {
+            scope.spawn(move || {
+                let mut throttle = ProgressThrottle::new();
+                loop {
+                    let d = done.load(Ordering::Relaxed);
+                    throttle.emit(base_done + d, total, "", on_progress);
+                    if d >= count {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+            });
+        }
+        for _ in 0..worker_count().min(count) {
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= count {
+                    break;
+                }
+                let result = work(index, shared);
+                *slots_ref[index].lock().unwrap() = Some(result);
+                done.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+    });
+    slots.into_iter().map(|slot| slot.into_inner().unwrap().unwrap()).collect()
+}
+
+enum Prepared {
+    /// Decisão tomada antes de qualquer mutação (protegido, excluído,
+    /// ausente, ou resultado de Simulação).
+    Settled(DeleteItemResult),
+    /// Validado e pronto para remoção/reciclagem. `size == 0` com `is_dir`
+    /// em `Permanent` significa «medir durante a remoção».
+    Ready { path: String, is_dir: bool, size: u64 },
+}
+
+struct PrepareCtx<'a> {
+    paths: &'a [String],
+    mode: DeleteMode,
+    blocklist: &'a Blocklist,
+    exclusions: &'a ExclusionList,
+}
+
+fn prepare_one(index: usize, ctx: &PrepareCtx<'_>) -> Prepared {
+    let path = &ctx.paths[index];
+    if ctx.blocklist.is_blocked(path) {
+        return Prepared::Settled(make_result(path, DeleteStatus::Protected, 0, 0, None, None));
+    }
+    if ctx.exclusions.is_excluded(path) {
+        return Prepared::Settled(make_result(
+            path,
+            DeleteStatus::Protected,
+            0,
+            0,
+            Some(DeleteReason::ExcludedByUser),
+            None,
+        ));
+    }
+    let target = Path::new(path);
+    if !target.is_absolute() {
+        return Prepared::Settled(make_result(path, DeleteStatus::Protected, 0, 0, None, None));
+    }
+    let meta = match crate::core::scan::plain_metadata(target) {
+        Ok(meta) => meta,
+        Err(err) => {
+            let status = classify_delete_error(err);
+            return Prepared::Settled(make_result(path, status, 0, 0, None, None));
+        }
+    };
+    let is_dir = meta.is_dir();
+    let size = match ctx.mode {
+        // Permanente: ficheiros já têm o tamanho no `meta`; pastas são medidas
+        // no mesmo worker que as apaga (evita pré-varrimento duplicado).
+        DeleteMode::Permanent => if is_dir { 0 } else { meta.len() },
+        DeleteMode::Recycle | DeleteMode::Simulate => entry_size(target, is_dir),
+    };
+    // Simulação: validação, blocklist e medição completas, ZERO mutações.
+    if ctx.mode == DeleteMode::Simulate {
+        return Prepared::Settled(make_result(path, DeleteStatus::Simulated, 0, size, None, None));
+    }
+    Prepared::Ready { path: path.clone(), is_dir, size }
+}
+
+fn recycle_outcome_to_result(
+    path: &str,
+    is_dir: bool,
+    size: u64,
+    outcome: RecycleOutcome,
+) -> DeleteItemResult {
+    let target = Path::new(path);
+    match outcome {
+        RecycleOutcome::Recycled => {
+            if !target.exists() {
+                make_result(path, DeleteStatus::Recycled, 0, size, None, None)
+            } else {
+                // Alvo ainda existe: não afirmamos reciclagem. Fallback explícito.
+                permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
+            }
+        }
+        RecycleOutcome::Aborted => {
+            // Cancelamento do utilizador/sistema: nunca forçar permanente.
+            make_result(path, DeleteStatus::Failed, 0, size, Some(DeleteReason::RecycleAborted), None)
+        }
+        RecycleOutcome::ShellPermanent => {
+            if !target.exists() {
+                make_result(path, DeleteStatus::Deleted, size, size, Some(DeleteReason::RecycleFallbackShellPermanent), None)
+            } else {
+                permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
+            }
+        }
+        RecycleOutcome::NetworkVolume => {
+            permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackNetworkVolume))
+        }
+        RecycleOutcome::Unavailable => {
+            permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
+        }
+    }
+}
+
 /// Apaga/move APENAS os caminhos da lista recebida, revalidando cada um contra
 /// a blocklist antes de executar (D-04). `Simulate` corre toda a validação e
 /// medição sem tocar em disco nem chamar a Reciclagem.
+///
+/// `Simulate` e `Permanent` usam um pool limitado de threads (ordem dos
+/// resultados preservada); `Recycle` processa lotes de `RECYCLE_BATCH_SIZE`
+/// com preparação paralela e um único `IFileOperation` por lote.
 pub fn delete_items<F>(
     paths: &[String],
     mode: DeleteMode,
@@ -120,7 +313,7 @@ pub fn delete_items<F>(
     on_progress: F,
 ) -> Vec<DeleteItemResult>
 where
-    F: FnMut(DeleteProgress),
+    F: FnMut(DeleteProgress) + Send,
 {
     delete_items_with_recycler(paths, mode, blocklist, exclusions, &mut SystemRecycler, on_progress)
 }
@@ -135,114 +328,87 @@ pub fn delete_items_with_recycler<R, F>(
 ) -> Vec<DeleteItemResult>
 where
     R: Recycler,
-    F: FnMut(DeleteProgress),
+    F: FnMut(DeleteProgress) + Send,
 {
     let total = paths.len();
-    let mut results = Vec::with_capacity(total);
-    for (index, path) in paths.iter().enumerate() {
-        let result = delete_one(path, mode, blocklist, exclusions, recycler);
-        on_progress(DeleteProgress {
-            done: index + 1,
-            total,
-            path: path.clone(),
-        });
-        results.push(result);
+    if total == 0 {
+        on_progress(DeleteProgress { done: 0, total: 0, path: String::new() });
+        return Vec::new();
     }
-    results
-}
+    let ctx = PrepareCtx { paths, mode, blocklist, exclusions };
 
-fn delete_one<R: Recycler>(
-    path: &str,
-    mode: DeleteMode,
-    blocklist: &Blocklist,
-    exclusions: &ExclusionList,
-    recycler: &mut R,
-) -> DeleteItemResult {
-    if blocklist.is_blocked(path) {
-        return make_result(path, DeleteStatus::Protected, 0, 0, None, None);
-    }
-    if exclusions.is_excluded(path) {
-        return make_result(
-            path,
-            DeleteStatus::Protected,
-            0,
-            0,
-            Some(DeleteReason::ExcludedByUser),
-            None,
-        );
-    }
-
-    let target = Path::new(path);
-    if !target.is_absolute() {
-        return make_result(path, DeleteStatus::Protected, 0, 0, None, None);
-    }
-    let meta = match crate::core::scan::plain_metadata(target) {
-        Ok(meta) => meta,
-        Err(err) => {
-            let status = classify_delete_error(err);
-            return make_result(path, status, 0, 0, None, None);
+    match mode {
+        DeleteMode::Simulate => {
+            let results = parallel_map(total, &ctx, prepare_one, Some((total, 0)), &mut on_progress);
+            results.into_iter().map(|p| match p {
+                Prepared::Settled(result) => result,
+                Prepared::Ready { .. } => unreachable!("Simulate nunca devolve Ready"),
+            }).collect()
         }
-    };
-
-    let is_dir = meta.is_dir();
-    let size = entry_size(target, is_dir);
-
-    // Simulação: validação, blocklist e medição completas, ZERO mutações.
-    if mode == DeleteMode::Simulate {
-        return make_result(path, DeleteStatus::Simulated, 0, size, None, None);
-    }
-
-    if mode == DeleteMode::Recycle {
-        if is_in_recycle_bin(path) {
-            return permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleBinItem));
+        DeleteMode::Permanent => {
+            parallel_map(
+                total,
+                &ctx,
+                |index, ctx| match prepare_one(index, ctx) {
+                    Prepared::Settled(result) => result,
+                    Prepared::Ready { path, is_dir, size } => {
+                        permanent_remove(&path, Path::new(&path), is_dir, size, None)
+                    }
+                },
+                Some((total, 0)),
+                &mut on_progress,
+            )
         }
-        match recycler.recycle(target) {
-            RecycleOutcome::Recycled => {
-                if !target.exists() {
-                    return make_result(path, DeleteStatus::Recycled, 0, size, None, None);
-                }
-                // Alvo ainda existe: não afirmamos reciclagem. Fallback explícito.
-                return permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable));
-            }
-            RecycleOutcome::Aborted => {
-                // Cancelamento do utilizador/sistema: nunca forçar permanente.
-                return make_result(path, DeleteStatus::Failed, 0, size, Some(DeleteReason::RecycleAborted), None);
-            }
-            RecycleOutcome::ShellPermanent => {
-                if !target.exists() {
-                    return make_result(
-                        path,
-                        DeleteStatus::Deleted,
-                        size,
-                        size,
-                        Some(DeleteReason::RecycleFallbackShellPermanent),
-                        None,
-                    );
-                }
-                return permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable));
-            }
-            RecycleOutcome::NetworkVolume => {
-                return permanent_remove(
-                    path,
-                    target,
-                    is_dir,
-                    size,
-                    Some(DeleteReason::RecycleFallbackNetworkVolume),
+        DeleteMode::Recycle => {
+            let mut results: Vec<Option<DeleteItemResult>> = vec![None; total];
+            let mut sizes: Vec<(bool, u64)> = vec![(false, 0); total];
+            let mut throttle = ProgressThrottle::new();
+            for chunk_start in (0..total).step_by(self::recycle::RECYCLE_BATCH_SIZE) {
+                let chunk_end = (chunk_start + self::recycle::RECYCLE_BATCH_SIZE).min(total);
+                let prepared: Vec<Prepared> = parallel_map(
+                    chunk_end - chunk_start,
+                    &ctx,
+                    |offset, ctx| prepare_one(chunk_start + offset, ctx),
+                    None,
+                    &mut on_progress,
                 );
+                let mut batch_paths: Vec<PathBuf> = Vec::new();
+                let mut batch_indices: Vec<usize> = Vec::new();
+                for (offset, item) in prepared.into_iter().enumerate() {
+                    let global = chunk_start + offset;
+                    match item {
+                        Prepared::Settled(result) => results[global] = Some(result),
+                        Prepared::Ready { path, is_dir, size } => {
+                            if is_in_recycle_bin(&path) {
+                                results[global] = Some(permanent_remove(
+                                    &path,
+                                    Path::new(&path),
+                                    is_dir,
+                                    size,
+                                    Some(DeleteReason::RecycleBinItem),
+                                ));
+                            } else {
+                                sizes[global] = (is_dir, size);
+                                batch_indices.push(global);
+                                batch_paths.push(PathBuf::from(path));
+                            }
+                        }
+                    }
+                }
+                if !batch_paths.is_empty() {
+                    let outcomes = recycler.recycle_batch(&batch_paths);
+                    for (pos, outcome) in outcomes.into_iter().enumerate() {
+                        let global = batch_indices[pos];
+                        let (is_dir, size) = sizes[global];
+                        results[global] = Some(recycle_outcome_to_result(&paths[global], is_dir, size, outcome));
+                    }
+                }
+                throttle.emit(chunk_end, total, "", &mut on_progress);
             }
-            RecycleOutcome::Unavailable => {
-                return permanent_remove(
-                    path,
-                    target,
-                    is_dir,
-                    size,
-                    Some(DeleteReason::RecycleFallbackUnavailable),
-                );
-            }
+            on_progress(DeleteProgress { done: total, total, path: String::new() });
+            results.into_iter().map(|result| result.unwrap()).collect()
         }
     }
-
-    permanent_remove(path, target, is_dir, size, None)
 }
 
 fn permanent_remove(
@@ -252,6 +418,13 @@ fn permanent_remove(
     size: u64,
     reason: Option<DeleteReason>,
 ) -> DeleteItemResult {
+    // Em `Permanent`, pastas não são pré-varridas: o tamanho é medido aqui,
+    // no mesmo worker que as remove (evita duplicar a travessia do diretório).
+    let size = if is_dir && size == 0 {
+        entry_size(target, true)
+    } else {
+        size
+    };
     let result = if is_dir {
         fs::remove_dir_all(target)
     } else {
@@ -316,7 +489,8 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|r| r.status == DeleteStatus::Deleted));
         assert!(results.iter().all(|r| r.reason.is_none()));
-        assert_eq!(progress.len(), 2);
+        // Progresso com throttle: entre 1 e 2 eventos, terminando em `total`.
+        assert!((1..=2).contains(&progress.len()));
         assert_eq!(progress.last().unwrap().done, 2);
 
         assert!(!a.exists());
@@ -679,6 +853,83 @@ mod tests {
             assert_eq!(results[0].freed_bytes, 0);
             assert!(inside.exists(), "excluído nunca foi apagado mesmo em lista confirmada: {mode:?}");
         }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parallel_permanent_preserves_order_and_throttles_progress() {
+        let dir = tmp("parallel-order");
+        let count = 300usize;
+        let mut paths = Vec::with_capacity(count);
+        for i in 0..count {
+            let p = dir.join(format!("file-{i:03}.txt"));
+            fs::write(&p, vec![b'x'; i + 1]).unwrap();
+            paths.push(as_path(&p));
+        }
+        let mut progress = Vec::new();
+        let results = delete_items(
+            &paths,
+            DeleteMode::Permanent,
+            &Blocklist::windows_default(),
+            &ExclusionList::default(),
+            |p| progress.push(p.clone()),
+        );
+        assert_eq!(results.len(), count);
+        assert_eq!(results.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), paths);
+        assert!(results.iter().all(|r| r.status == DeleteStatus::Deleted && r.reason.is_none()));
+        for (i, r) in results.iter().enumerate() {
+            assert_eq!(r.freed_bytes, (i + 1) as u64);
+        }
+        // 300 itens não geram 300 eventos; o último fecha no total.
+        assert!(progress.len() < count, "progresso não foi limitado: {}", progress.len());
+        assert_eq!(progress.last().unwrap().done, count);
+        assert_eq!(progress.last().unwrap().total, count);
+        assert!(dir.join("file-000.txt").exists() == false);
+        assert!(dir.join(format!("file-{:03}.txt", count - 1)).exists() == false);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recycle_uses_batched_trait_and_maps_outcomes_in_order() {
+        struct BatchRecycler {
+            batch_sizes: Vec<usize>,
+        }
+        impl Recycler for BatchRecycler {
+            fn recycle(&mut self, _target: &Path) -> RecycleOutcome {
+                panic!("o caminho otimizado deve usar recycle_batch, não recycle por item")
+            }
+            fn recycle_batch(&mut self, targets: &[PathBuf]) -> Vec<RecycleOutcome> {
+                self.batch_sizes.push(targets.len());
+                targets.iter().map(|t| {
+                    fs::remove_file(t).unwrap();
+                    RecycleOutcome::Recycled
+                }).collect()
+            }
+        }
+        let dir = tmp("recycle-batches");
+        let count = self::recycle::RECYCLE_BATCH_SIZE + 44;
+        let mut paths = Vec::with_capacity(count);
+        for i in 0..count {
+            let p = dir.join(format!("batch-{i:03}.tmp"));
+            fs::write(&p, b"data").unwrap();
+            paths.push(as_path(&p));
+        }
+        let mut recycler = BatchRecycler { batch_sizes: Vec::new() };
+        let mut progress = Vec::new();
+        let results = delete_items_with_recycler(
+            &paths,
+            DeleteMode::Recycle,
+            &Blocklist::windows_default(),
+            &ExclusionList::default(),
+            &mut recycler,
+            |p| progress.push(p.clone()),
+        );
+        assert_eq!(recycler.batch_sizes, vec![self::recycle::RECYCLE_BATCH_SIZE, 44]);
+        assert_eq!(results.len(), count);
+        assert_eq!(results.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), paths);
+        assert!(results.iter().all(|r| r.status == DeleteStatus::Recycled && r.size_bytes == 4));
+        assert!(progress.len() < count);
+        assert_eq!(progress.last().unwrap().done, count);
         fs::remove_dir_all(&dir).ok();
     }
 }

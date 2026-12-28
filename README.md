@@ -66,6 +66,8 @@ Na branch atual, o diálogo de confirmação oferece três modos de remoção:
 - **Simular:** corre toda a validação da blocklist e medição sem apagar, alterar o registo ou escrever ficheiros de cópia.
 - **Permanente:** exige marcar uma checkbox de confirmação extra antes de o botão de apagar ficar disponível.
 
+A remoção de grandes lotes (dezenas de milhares de ficheiros) usa lotes de Reciclagem com uma única operação do Shell por lote e remoção Permanente em paralelo com um número limitado de threads: todas as validações de segurança (blocklist, exclusões e guarda de programas instalados) continuam a correr no Rust por item, e o progresso é atualizado sem inundar a interface com eventos.
+
 A aplicação corre como utilizador normal. Ações que exigem administrador (como os temporários do Windows, Windows Update e resíduos em Program Files ou HKLM) são marcadas **antes** da confirmação com «Requer administrador» e executadas num único relançamento elevado agrupado (um só aviso do UAC). Se cancelares o UAC ou o lote exceder o tempo limite, os itens recebem um estado próprio — nunca são tratados como erro genérico nem apagados parcialmente em silêncio. A blocklist de caminhos protegidos aplica-se em todas as remoções, incluindo no processo elevado.
 
 O histórico não é uma cópia de segurança: por predefinição, dura uma sessão. Em **Definições → Privacidade**, podes guardar os últimos 20 relatórios nas definições locais, ou desativar a opção para os apagar.

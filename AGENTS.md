@@ -82,6 +82,15 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     `delete_registry_residuals` and `delete_docker_images`. Default in UI is
     `recycle`; `permanent` requires extra UI confirmation; `simulate` never
     writes to disk/registry and never launches elevated jobs.
+  - Performance: `delete_items_with_recycler` never spawns one COM/STA per
+    file. `Simulate`/`Permanent` use a bounded worker pool
+    (`available_parallelism().clamp(2, 16)`) preserving input order of results;
+    `Recycle` processes chunks of `RECYCLE_BATCH_SIZE` (256) with parallel
+    preparation and **one** `IFileOperation` per chunk (`Recycler::recycle_batch`;
+    `FOFX_EARLYFAILURE` fallback per item on the same STA). `delete:progress`
+    is throttled to 100 ms (always emits the final `done == total`).
+    `plain_metadata`, blocklist, exclusions, `install_guard` and typed reasons
+    remain enforced in Rust for every item.
 - Uninstaller identity, snapshot & trace (M1/M2):
   - `inventory.rs` normalizes `InstallLocation`/`DisplayIcon` (quotes, `%VAR%`,
     `,0` suffix) into `InstalledProgram.install_location`/`display_icon`.
