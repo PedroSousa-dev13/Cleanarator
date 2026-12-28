@@ -42,13 +42,14 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
 
 - Folder map:
   - `src/screens/` — one component per view (dashboard, programas, sistema,
-    disco, developer, relatorio, settings); registered in `src/App.tsx`
+    apps, disco, developer, relatorio, settings); registered in `src/App.tsx`
     `screens` map
   - `src/components/` — shared presentational components (`Sidebar`, `Screen`,
     `DeleteDialog` — cross-screen confirmation dialog, single instance)
   - `src/state/` — zustand stores: `navigation.ts` (`VIEWS` and `GROUPS` feed Sidebar, Screen and ToolFinder),
     `useCurrentView.ts` (active view), `cleanup.ts` (selection + confirm-dialog
-    state), `developer.ts` (separate global cache, project and Docker scans; no developer preselection)
+    state), `appCleanup.ts` (M5.1 per-app cleanup analysis cache),
+    `developer.ts` (separate global cache, project and Docker scans; no developer preselection)
   - `src/api/commands.ts` — `invoke` wrappers and event listeners; ALL shared
     IPC types live here (snake_case→camelCase payloads). `src/api/index.ts`
     re-exports.
@@ -58,7 +59,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     return typed errors, emit progress events (`elevation.rs` handles grouped
     elevated delete batches and `get_action_capabilities`)
   - `src-tauri/src/core/` — domain logic (scan, disk, mft, scans, system_clean,
-    developer, docker, vhdx, inventory, uninstall, delete + blocklist + recycle,
+    developer, app_cleanup, docker, vhdx, inventory, uninstall, delete + blocklist + recycle,
     elevation, residuals, settings, diagnostics, atomic_write, install_guard,
     snapshot, trace, processes, icons); registered in `src-tauri/src/lib.rs`
   - `src-tauri/capabilities/default.json` — Tauri capability set (main window)
@@ -164,6 +165,26 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   - `core/scans.rs`: `ScanSummary` persisted in `%LOCALAPPDATA%\Cleanarator\Scans`
     (20 files / 90 days); `list_disk_scans` and `compare_disk_scans` produce
     `DiskComparison` (`FolderDelta`, `FileDelta`) of what grew between two scans.
+- App cleanup (M5.1):
+  - `core/app_cleanup.rs`: declarative typed rules — `APP_RULES: &[AppRule]`
+    (`app_id`, brand `display_name`, `requires_close`, `processes` for listing
+    only, `scope: Fixed | Chromium { root_rel } | Firefox { root_rel }`,
+    `paths: &[AppPathRule { base, rel, risk }]`). Reuses `developer::Base`
+    (new `RoamingAppData` variant); risk is dedicated
+    `AppRuleRisk { Cache, Review }` (NOT `CacheImpact` — `ManualOnly` semantics
+    don't fit). `analyze_app_cleanup(roots, blocklist, exclusions)` reports
+    ONLY existing folders (`plain_metadata` + `is_dir`), measures via
+    `scan::tree_stats`, marks `protected`/`excluded`; Chromium profiles are
+    `Default` + `Profile N`, Firefox enumerates `Profiles\*`. Adding an app =
+    adding a table row (no per-app logic).
+  - Commands: `analyze_app_cleanup` (read-only) and `list_app_processes`
+    (validates `app_id` against `APP_RULES`, `Err("unknownApp")` otherwise,
+    uses `processes::running_by_name` — listing only, never kills).
+    Deletion reuses `delete_items` with `DeleteMode` — no parallel removal path.
+  - UI: `apps` view (`AppCleanupScreen.tsx` + `state/appCleanup.ts`); nothing
+    preselected; risk/age badges; «Fecha a app» warning lists running
+    executables (never kills); cross-screen `DeleteDialog` (recycle default).
+    Demo equivalents: `demo.appCleanup()` / `demo.appProcesses()` (invariant 8).
 
 ## Autonomous Execution Rules (CRITICAL)
 

@@ -22,6 +22,8 @@ pub fn run() {
         // Diálogo nativo de escolha de pasta (FR-08, vertente developer).
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            commands::app_cleanup::analyze_app_cleanup,
+            commands::app_cleanup::list_app_processes,
             commands::scan::scan_items,
             commands::scan::disk_capacity,
             commands::scan::analyze_disk,

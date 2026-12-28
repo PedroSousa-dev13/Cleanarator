@@ -13,9 +13,11 @@ têm direção. Estado de referência: `main` em `0.2.0-beta.3`. Na branch
 
 **Próximo passo:** gate manual em Windows real (UAC real a aprovar/recusar, app
 instalada, desinstalar completo comparado com o Revo, compactação real de um
-`.vhdx` e medição do ganho MFT vs walk) e, em seguida, **M5** (BleachBit:
-limpeza por aplicação e agendamento). **M0.4** (auto-update) continua bloqueado
-pela chave privada minisign do proprietário.
+`.vhdx` e medição do ganho MFT vs walk) e, em seguida, **M5.2** (agendamento).
+**M5.1** (BleachBit: limpeza por aplicação) está implementado na branch
+`feature/m5-1-app-cleanup` (28/12/2026, ver nota de estado em M5.1).
+**M0.4** (auto-update) continua bloqueado pela chave privada minisign do
+proprietário.
 Nada de M1/M2 fica por código; o único teste Rust que continua a exigir
 `reg.exe` fora da blacklist é o pré-existente de aceitação do registo.
 
@@ -464,6 +466,36 @@ Discord, Teams, Slack, Spotify, Steam, Adobe, VS Code (`Cache`, `CachedData`,
 logs), browsers com mais profundidade (`Cache2`, `Code Cache`, GPU cache).
 Cada regra define caminhos, nível de risco e se exige fechar a app.
 Uma regra por PR, com fixture sintética — é assim que se chega a muitas.
+
+> **Estado (28/12/2026, `feature/m5-1-app-cleanup`):** implementado.
+> Novo `core/app_cleanup.rs`: tabela `APP_RULES` com 12 regras tipadas
+> (Discord, Teams, Slack, Spotify, Steam, Adobe, VS Code e Chrome/Edge/Brave/
+> Chromium/Firefox), cada uma com `app_id`, nome de marca, `requires_close`,
+> executáveis para listar (nunca matar) e `paths` com base (`developer::Base`
+> + nova variante `RoamingAppData`), risco dedicado `AppRuleRisk { Cache,
+> Review }` e âmbito `Fixed | Chromium | Firefox` (perfis `Default` +
+> `Profile N` / `Profiles\*` enumerados de forma declarada). A análise só
+> reporta pastas **existentes** (medição via `scan::tree_stats`, idade
+> incluída), marca `protected`/`excluded` e nunca falha globalmente. IPC:
+> `analyze_app_cleanup` (só leitura, exclusões do Rust) e
+> `list_app_processes` (id validado contra a tabela; `Err("unknownApp")`);
+> a remoção reutiliza `delete_items` com `DeleteMode` — nenhum caminho
+> paralelo. UI: vista nova «Limpeza por aplicação» (decisão: vista própria em
+> vez de secção em `SystemCleanupScreen`, para não interferir na store
+> transversal de seleção) com cartões por app, badges de risco/idade, aviso
+> «Fecha a app» com executáveis em execução (`processes::running_by_name`,
+> só listagem) e o `DeleteDialog` transversal (Reciclagem por predefinição,
+> nada pré-selecionado). Demo completa (`appCleanup`/`appProcesses` —
+> invariante 8) e textos PT-PT só em `messages.ts`. Testes: 7 novos (fixture
+> sintética em `temp_dir`: só pastas existentes, risco/requires_close, perfis
+> Chromium/Firefox, blocklist/exclusões, exclusão bloqueia remoção, simulação
+> não muta, forma camelCase, integridade da tabela). Verificação: `tsc`,
+> `npm run build`, **156 testes Rust** (0 falhas, 0 warnings; 1 ignorado e 1
+> filtrado por `reg.exe` na blacklist), `cargo check --all-targets --locked`
+> limpo e 24 asserções de texto/DOM via CDP headless na demo (zero erros de
+> consola). `blocklist.rs` e `Cargo.lock` inalterados. **Pendente do gate:**
+> validação manual em Windows real (caches reais de Discord/Chrome/VS Code e
+> fecho real de app antes de limpar).
 
 ### M5.2 Agendamento (M)
 Tarefa no Programador de Tarefas a chamar `cleanarator.exe --auto --profile X`,

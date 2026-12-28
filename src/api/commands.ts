@@ -750,3 +750,50 @@ export function compareDiskScans(
   if (isDemo) return demo.compareDiskScans(fromId, toId);
   return invoke<DiskComparison>("compare_disk_scans", { fromId, toId });
 }
+
+// M5.1 — Limpeza por aplicação (regras declarativas no Rust; a remoção
+// reutiliza `deleteItems` — não há caminho de remoção paralelo)
+
+/** M5.1: nível de risco de uma pasta de limpeza por aplicação. */
+export type AppRuleRisk = "cache" | "review";
+
+export interface AppCleanupItem {
+  appId: string;
+  path: string;
+  sizeBytes: number;
+  /** Última modificação do conteúdo (ms epoch), quando conhecida. */
+  lastModifiedMs: number | null;
+  risk: AppRuleRisk;
+  requiresClose: boolean;
+  /** true quando a blocklist recusa apagar (caminho protegido). */
+  protected: boolean;
+  /** true quando o utilizador excluiu este caminho nas definições. */
+  excluded: boolean;
+}
+
+export interface AppCleanupGroup {
+  appId: string;
+  /** Nome de marca (não é texto PT-PT; apresentado tal como vem). */
+  displayName: string;
+  requiresClose: boolean;
+  items: AppCleanupItem[];
+  totalBytes: number;
+}
+
+export interface AppCleanupReport {
+  /** Só aplicações com pelo menos uma pasta existente. */
+  apps: AppCleanupGroup[];
+  totalBytes: number;
+}
+
+/** M5.1: mede as pastas de cache das aplicações conhecidas (só leitura). */
+export function analyzeAppCleanup(): Promise<AppCleanupReport> {
+  if (isDemo) return demo.appCleanup();
+  return invoke<AppCleanupReport>("analyze_app_cleanup");
+}
+
+/** M5.1: executáveis em execução de uma aplicação (só lista, nunca mata). */
+export function listAppProcesses(appId: string): Promise<RunningProcess[]> {
+  if (isDemo) return demo.appProcesses(appId);
+  return invoke<RunningProcess[]>("list_app_processes", { appId });
+}

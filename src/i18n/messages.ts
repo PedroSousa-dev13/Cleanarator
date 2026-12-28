@@ -17,6 +17,7 @@ import type {
   CompactStatus,
   ScanBackend,
   FileTypeCategory,
+  AppRuleRisk,
 } from "../api";
 
 // PT-PT por chave (proposta da arquitetura, secção 5). Os códigos vêm do Rust
@@ -499,6 +500,45 @@ export const VHDX_MESSAGES = {
     invalidDisk: "Disco virtual inválido ou já não existe.",
   } as Record<CompactStatus, string>,
   loadError: "Não foi possível procurar discos virtuais.",
+};
+
+// M5.1 — Limpeza por aplicação (regras declarativas no Rust; do backend só
+// vêm códigos tipados e nomes de marca — todo o resto é PT-PT aqui)
+
+export const APP_RULE_RISK_LABELS: Record<AppRuleRisk, string> = {
+  cache: "Cache",
+  review: "Revise antes de apagar",
+};
+
+export const APP_CLEANUP_MESSAGES = {
+  analyzeButton: "Analisar aplicações",
+  reanalyzeButton: "Analisar novamente",
+  analyzing: "A analisar as pastas conhecidas das aplicações…",
+  loadError: "Não foi possível analisar. Tenta novamente.",
+  notAnalyzedTitle: "Ainda não analisado",
+  notAnalyzedBody:
+    "Analisa as caches das aplicações conhecidas para veres quanto espaço podes recuperar. Nada é apagado sem a tua confirmação.",
+  emptyStateTitle: "Nada detetado",
+  emptyStateBody:
+    "Nenhuma das pastas de cache conhecidas das aplicações existe neste perfil — nada por limpar.",
+  contextTitle: "Limpeza por aplicação",
+  previewButton: "Pré-visualizar e confirmar…",
+  selectionSummary: (count: number, size: string) =>
+    `${count} ${count === 1 ? "item selecionado" : "itens selecionados"} · ${size}`,
+  itemsCount: (count: number) =>
+    `${count} ${count === 1 ? "pasta" : "pastas"}`,
+  selectAppAria: (name: string) => `Selecionar todas as pastas de ${name}`,
+  requiresCloseBadge: "Fecha a app",
+  runningAppsTitle: "Executáveis em execução",
+  runningAppsNote:
+    "Estas aplicações estão a correr e podem bloquear os ficheiros. Fecha-as antes de limpar — o Cleanarator nunca fecha processos por ti.",
+  recheckRunningButton: "Voltar a verificar",
+  unknownAppError: "Aplicação desconhecida.",
+  ageToday: "alterado hoje",
+  ageDays: (days: number) => `há ${days} ${days === 1 ? "dia" : "dias"}`,
+  ageMonths: (months: number) =>
+    `há ${months} ${months === 1 ? "mês" : "meses"}`,
+  ageYears: (years: number) => `há ${years} ${years === 1 ? "ano" : "anos"}`,
 };
 
 // Etapa 7: Dashboard e relatório (FR-15)

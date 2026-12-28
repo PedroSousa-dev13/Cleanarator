@@ -22,6 +22,7 @@ import {
   Layers,
   Grid2X2,
   Archive,
+  AppWindow,
 } from "lucide-react";
 
 export const VIEWS = {
@@ -94,6 +95,18 @@ export const VIEWS = {
         icon: HardDrive,
         label: "Windows",
         hint: "Temporários do Windows e Windows Update exigem administrador (elevação UAC por lote).",
+      },
+    ],
+  },
+  apps: {
+    label: "Limpeza por aplicação",
+    icon: AppWindow,
+    sections: [
+      {
+        id: "all",
+        icon: AppWindow,
+        label: "Aplicações",
+        hint: "Caches de aplicações conhecidas (Discord, Teams, Slack, Spotify, Steam, Adobe, VS Code, Chrome, Edge, Brave, Chromium e Firefox). Fecha as apps antes de limpar — nada é apagado sem confirmação.",
       },
     ],
   },
@@ -204,7 +217,7 @@ export type ViewId = keyof typeof VIEWS;
 export type SectionId = (typeof VIEWS)[ViewId]["sections"][number]["id"];
 export const GROUPS = [
   { label: "", views: ["dashboard"] },
-  { label: "Manutenção", views: ["programas", "sistema"] },
+  { label: "Manutenção", views: ["programas", "sistema", "apps"] },
   { label: "Espaço em disco", views: ["disco", "developer"] },
   { label: "Gestão", views: ["relatorio", "settings"] },
 ] as const satisfies readonly { label: string; views: readonly ViewId[] }[];
