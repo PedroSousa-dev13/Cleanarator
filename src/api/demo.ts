@@ -33,6 +33,8 @@ import type {
   FileTypeCategory,
   FolderDelta,
   FileDelta,
+  AppCleanupReport,
+  AppRuleRisk,
 } from "./commands";
 const MB = 1024 ** 2,
   GB = 1024 * MB;
@@ -1006,4 +1008,113 @@ export async function getProgramIcon(
 ): Promise<string | null> {
   // Demonstração sem ícones reais: a UI mostra a inicial do nome.
   return null;
+}
+
+// M5.1 — Limpeza por aplicação (dados fictícios; nada real é tocado)
+
+type DemoAppPaths = [string, number, AppRuleRisk, number][];
+
+export async function appCleanup(): Promise<AppCleanupReport> {
+  await wait();
+  const now = Date.now();
+  const day = 86_400_000;
+  const roaming = "C:\\Users\\Alex\\AppData\\Roaming";
+  const local = "C:\\Users\\Alex\\AppData\\Local";
+  const groups: [string, string, DemoAppPaths][] = [
+    ["discord", "Discord", [
+      [`${roaming}\\discord\\Cache`, 420, "cache", 2],
+      [`${roaming}\\discord\\Code Cache`, 96, "cache", 2],
+      [`${roaming}\\discord\\GPUCache`, 48, "cache", 1],
+    ]],
+    ["teams", "Microsoft Teams", [
+      [`${roaming}\\Microsoft\\Teams\\Cache`, 310, "cache", 5],
+    ]],
+    ["slack", "Slack", [
+      [`${roaming}\\Slack\\Cache`, 260, "cache", 3],
+      [`${roaming}\\Slack\\Code Cache`, 74, "cache", 3],
+    ]],
+    ["spotify", "Spotify", [
+      [`${roaming}\\Spotify\\Storage`, 1240, "review", 7],
+    ]],
+    ["steam", "Steam", [
+      [`${local}\\Steam\\htmlcache`, 180, "cache", 4],
+      [`${local}\\Steam\\appcache\\shadercache`, 640, "cache", 12],
+    ]],
+    ["adobe", "Adobe", [
+      [`${roaming}\\Adobe\\Common\\Media Cache`, 2100, "cache", 30],
+      [`${roaming}\\Adobe\\Common\\Media Cache Files`, 5400, "cache", 30],
+    ]],
+    ["vscode", "Visual Studio Code", [
+      [`${roaming}\\Code\\Cache`, 150, "cache", 1],
+      [`${roaming}\\Code\\CachedData`, 380, "cache", 1],
+      [`${roaming}\\Code\\logs`, 64, "review", 1],
+    ]],
+    ["chrome", "Google Chrome", [
+      [`${local}\\Google\\Chrome\\User Data\\Default\\Cache`, 1860, "cache", 1],
+      [`${local}\\Google\\Chrome\\User Data\\Default\\Code Cache`, 540, "cache", 1],
+      [`${local}\\Google\\Chrome\\User Data\\Default\\GPUCache`, 120, "cache", 1],
+      [`${local}\\Google\\Chrome\\User Data\\Profile 1\\Cache`, 420, "cache", 6],
+    ]],
+    ["firefox", "Mozilla Firefox", [
+      [`${local}\\Mozilla\\Firefox\\Profiles\\abc123.default\\cache2\\entries`, 642, "cache", 2],
+    ]],
+  ];
+  const apps = groups.map(([appId, displayName, paths]) => {
+    const items = paths
+      .map(([path, mb, risk, ageDays]) => {
+        item(path, mb); // regista o tamanho para o `remove()` da demo.
+        return {
+          appId,
+          path,
+          sizeBytes: mb * MB,
+          lastModifiedMs: now - ageDays * day,
+          risk,
+          requiresClose: true,
+          protected: false,
+          excluded: isExcludedDemo(path),
+        };
+      })
+      .filter(remaining);
+    return {
+      appId,
+      displayName,
+      requiresClose: true,
+      items,
+      totalBytes: items.reduce((sum, entry) => sum + entry.sizeBytes, 0),
+    };
+  });
+  return {
+    apps,
+    totalBytes: apps.reduce((sum, app) => sum + app.totalBytes, 0),
+  };
+}
+
+export async function appProcesses(appId: string): Promise<RunningProcess[]> {
+  await wait();
+  // Demonstração: Discord e Google Chrome «em execução» para exercitar o
+  // aviso «fecha a app antes de limpar».
+  if (appId === "discord") {
+    return [
+      {
+        pid: 3120,
+        name: "Discord.exe",
+        path: "C:\\Users\\Alex\\AppData\\Local\\Discord\\Discord.exe",
+      },
+    ];
+  }
+  if (appId === "chrome") {
+    return [
+      {
+        pid: 5480,
+        name: "chrome.exe",
+        path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      },
+      {
+        pid: 5481,
+        name: "chrome.exe",
+        path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      },
+    ];
+  }
+  return [];
 }

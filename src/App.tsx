@@ -6,6 +6,7 @@ import { DeleteDialog } from "./components/DeleteDialog";
 import { DashboardScreen } from "./screens/DashboardScreen";
 import { ProgramsScreen } from "./screens/ProgramsScreen";
 import { SystemCleanupScreen } from "./screens/SystemCleanupScreen";
+import { AppCleanupScreen } from "./screens/AppCleanupScreen";
 import { DeveloperScreen } from "./screens/DeveloperScreen";
 import { ReportScreen } from "./screens/ReportScreen";
 import { DiskScreen } from "./screens/DiskScreen";
@@ -26,6 +27,7 @@ const screens = {
   dashboard: DashboardScreen,
   programas: ProgramsScreen,
   sistema: SystemCleanupScreen,
+  apps: AppCleanupScreen,
   developer: DeveloperScreen,
   relatorio: ReportScreen,
   disco: DiskScreen,
