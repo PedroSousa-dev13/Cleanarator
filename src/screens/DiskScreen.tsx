@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   FolderOpen,
   HardDrive,
@@ -11,17 +11,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Screen } from "../components/Screen";
 import {
-  analyzeDisk,
-  cancelDiskScan,
   compareDiskScans,
   isDemo,
   listDiskScans,
   type DiskComparison,
-  type DiskReport,
   type DiskScanMeta,
   type ScannedItem,
   type TypeUsage,
 } from "../api";
+import { useDiskScan } from "../state/disk";
 import { useWorkspace } from "../state/workspace";
 import { useDeletionPlan, type PlanItem } from "../state/cleanup";
 import { useCurrentView } from "../state/useCurrentView";
@@ -100,49 +98,28 @@ function tiles(
 export function DiskScreen() {
   const disk = useWorkspace((s) => s.disk);
   const navigate = useCurrentView((s) => s.setCurrent);
-  const [report, setReport] = useState<DiskReport>();
-  const [trail, setTrail] = useState<string[]>([]);
-  const [loading, setLoading] = useState("");
-  const [error, setError] = useState("");
+  const report = useDiskScan((s) => s.report);
+  const trail = useDiskScan((s) => s.trail);
+  const loading = useDiskScan((s) => s.loading);
+  const error = useDiskScan((s) => s.error);
+  const scan = useDiskScan((s) => s.scan);
+  const cancel = useDiskScan((s) => s.cancel);
+  const setError = useDiskScan((s) => s.setError);
   const section = useCurrentView((s) => s.section);
   const files = section === "files";
   const types = section === "types";
   const compare = section === "compare";
   const [selected, setSelected] = useState("");
   useEffect(() => setSelected(""), [files]);
-  const seq = useRef(0);
-  async function scan(paths: string[]) {
-    const path = paths[paths.length - 1];
-    const id = ++seq.current;
-    setLoading(path);
-    setError("");
-    try {
-      const result = await analyzeDisk(path);
-      if (seq.current === id) {
-        setReport(result);
-        setTrail(paths);
-        setSelected("");
-      }
-    } catch {
-      if (seq.current === id) setError(DISK_MESSAGES.scanError);
-    } finally {
-      if (seq.current === id) setLoading("");
-    }
-  }
-  function cancel() {
-    seq.current++;
-    void cancelDiskScan().catch(() =>
-      setError(DISK_MESSAGES.cancelError),
-    );
-    setLoading("");
-  }
+  // Nova análise concluída limpa o ficheiro realçado (seleção de limpeza
+  // continua na store transversal `useDeletionPlan`).
+  useEffect(() => setSelected(""), [report]);
   useEffect(() => {
-    if (isDemo) void scan(["C:\\"]);
-    return () => {
-      seq.current++;
-      void cancelDiskScan();
-    };
-  }, []);
+    // Sem cleanup de cancelamento: o varrimento continua em segundo plano
+    // quando o utilizador muda de página e regressa.
+    const state = useDiskScan.getState();
+    if (isDemo && !state.report && !state.loading) void scan(["C:\\"]);
+  }, [scan]);
   async function choose() {
     try {
       const path = isDemo ? "C:\\Users" : await open({ directory: true });

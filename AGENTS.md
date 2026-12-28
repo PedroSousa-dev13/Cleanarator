@@ -49,7 +49,9 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   - `src/state/` — zustand stores: `navigation.ts` (`VIEWS` and `GROUPS` feed Sidebar, Screen and ToolFinder),
     `useCurrentView.ts` (active view), `cleanup.ts` (selection + confirm-dialog
     state), `appCleanup.ts` (M5.1 per-app cleanup analysis cache),
-    `developer.ts` (separate global cache, project and Docker scans; no developer preselection)
+    `developer.ts` (separate global cache, project and Docker scans; no developer preselection),
+    `disk.ts` (M4.1 global disk-scan state: survives screen unmount, only explicit
+    Cancel aborts the Rust `SCAN_ID`)
   - `src/api/commands.ts` — `invoke` wrappers and event listeners; ALL shared
     IPC types live here (snake_case→camelCase payloads). `src/api/index.ts`
     re-exports.
