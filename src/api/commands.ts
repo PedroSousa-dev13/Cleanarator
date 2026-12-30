@@ -419,7 +419,19 @@ export type DevArtifactType =
   | "nugetPackages"
   | "playwrightBrowsers"
   | "puppeteerCache"
-  | "unityLibrary";
+  | "unityLibrary"
+  | "bunCache"
+  | "denoCache"
+  | "uvCache"
+  | "poetryCache"
+  | "vsCodeCachedData"
+  | "vcpkgCache"
+  | "conanCache"
+  | "cmakeCache"
+  | "nodeGypCache"
+  | "dockerBuildxCache"
+  | "androidBuildCache"
+  | "dockerBuildCache";
 
 /** M3.2: impacto de limpar um artefacto. */
 export type CacheImpact = "safe" | "redownload" | "manualOnly";
@@ -434,6 +446,7 @@ export type DevNotRemovableReason =
 export type DevRemoval =
   | { code: "filesystem" }
   | { code: "dockerImage" }
+  | { code: "dockerBuildCache" }
   | { code: "notRemovable"; reason: DevNotRemovableReason };
 
 export interface DevArtifact {
@@ -464,12 +477,28 @@ export interface DevRootReport {
 export type DockerUnavailableReason =
   "notInstalled" | "daemonUnavailable" | "commandFailed" | "timeout";
 
+export interface DockerUsage {
+  sizeBytes: number;
+  reclaimableBytes: number;
+}
+
+/** WP4: resumo Size/Reclaimable dos quatro blocos do `docker system df`. */
+export interface DockerSummary {
+  images: DockerUsage;
+  containers: DockerUsage;
+  localVolumes: DockerUsage;
+  buildCache: DockerUsage;
+}
+
 export interface DockerReport {
   available: boolean;
   reason: DockerUnavailableReason | null;
   /** Detalhe do erro da CLI (stderr), quando existir. */
   detail: string | null;
+  summary: DockerSummary | null;
   danglingImages: DevArtifact[];
+  /** Entradas do build cache (`buildx du`), removíveis só por id confirmado. */
+  buildCache: DevArtifact[];
   /** Volumes não utilizados — nunca apagados automaticamente. */
   unusedVolumes: DevArtifact[];
 }
@@ -477,6 +506,12 @@ export interface DockerReport {
 export interface DeveloperScanReport {
   roots: DevRootReport[];
   docker: DockerReport | null;
+}
+
+/** WP3: sugestões opcionais de raízes de projetos (nunca pré-selecionadas). */
+export function suggestDeveloperRoots(roots: string[]): Promise<string[]> {
+  if (isDemo) return demo.suggestRoots(roots);
+  return invoke<string[]>("suggest_developer_roots", { roots });
 }
 
 /** Analisa as pastas raiz escolhidas e mede os artefactos (só leitura). */
@@ -505,6 +540,15 @@ export function deleteDockerImages(
 ): Promise<DeleteItemResult[]> {
   if (isDemo) return demo.removeDocker(ids, mode);
   return invoke<DeleteItemResult[]>("delete_docker_images", { ids, mode });
+}
+
+/** WP4: remove build cache apenas pelos ids confirmados (nunca `prune -a`). */
+export function deleteDockerBuildCache(
+  ids: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  if (isDemo) return demo.removeDockerBuildCache(ids, mode);
+  return invoke<DeleteItemResult[]>("delete_docker_build_cache", { ids, mode });
 }
 
 // Etapa 7: Dashboard e relatório (FR-15)
@@ -723,10 +767,21 @@ export interface VhdxDisk {
   path: string;
   sizeBytes: number;
   kind: VhdxKind;
+  /** WP4: nome real da distro via registo Lxss, quando conhecido. */
+  distroName?: string | null;
+  /** WP4: estado reportado por `wsl -l -v`. */
+  distroState?: string | null;
+  /** WP4: WSL 2.4+ suporta `--set-sparse true` sem UAC. */
+  sparseSupported?: boolean;
 }
 
 export type CompactStrategy = "diskpart" | "optimizeVhd";
-export type CompactStep = "wslShutdown" | "diskpartCompact" | "optimizeVhd";
+export type CompactStep =
+  | "wslFstrim"
+  | "wslShutdown"
+  | "diskpartCompact"
+  | "optimizeVhd"
+  | "wslSetSparse";
 export type CompactStatus =
   | "completed"
   | "uacDeclined"
@@ -760,6 +815,12 @@ export function listVhdxDisks(): Promise<VhdxDisk[]> {
 export function compactVhdx(disk: VhdxDisk): Promise<CompactRunResult> {
   if (isDemo) return demo.compactVhdx(disk);
   return invoke<CompactRunResult>("compact_vhdx", { disk });
+}
+
+/** WP4: ativa `--set-sparse true` sem UAC (WSL 2.4+). */
+export function enableVhdxSparse(disk: VhdxDisk): Promise<boolean> {
+  if (isDemo) return demo.enableVhdxSparse(disk);
+  return invoke<boolean>("enable_vhdx_sparse", { disk });
 }
 
 // M4.2 — Comparar varrimentos

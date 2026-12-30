@@ -49,7 +49,10 @@ def main():
         '- A análise de disco continua em segundo plano quando mudas de página — só o botão Cancelar (ou uma nova análise) interrompe o varrimento.\n'
         '- Correções de fiabilidade: cancelamento isolado por token (um «Cancelar» atrasado nunca aborta uma análise nova), erro tipado de cancelamento e correspondência exata de resultados mesmo com caminhos repetidos.\n'
         '- Abrir pastas depois de uma análise de disco reutiliza a cache da raiz analisada (validação de 1 nível) sem voltar a percorrer a subárvore; drill-downs servidos pela cache não criam resumos novos em Comparar scans.\n'
-        '- Limpeza do sistema e caches/raízes do Developer medidas em paralelo com ordem preservada e número limitado de threads.\n\n'
+        '- Limpeza do sistema e caches/raízes do Developer medidas em paralelo com ordem preservada e número limitado de threads.\n'
+        '- Developer (WP3): mais caches predefinidas para um fluxo comum (bun, deno, uv, Poetry, VS Code CachedData/Cache, vcpkg, Conan, CMake, node-gyp, Docker buildx e Android build-cache) e painel de sugestões opcionais de raízes de projetos — nada é pré-selecionado.\n'
+        '- Docker (WP4): resumo em quatro blocos (Images, Containers, Local Volumes, Build Cache) com tamanho/recuperável via `docker system df -v` e limpeza de build cache confirmada por ID via `docker buildx du`; volumes continuam sem remoção automática e nunca se corre `docker system prune -a`.\n'
+        '- WSL (WP4): descoberta de distros via `HKCU\\...\\Lxss` + `wsl -l -v`, `fstrim -a` antes da compactação e opção `--set-sparse true` quando suportada; aviso explícito de que `wsl --shutdown` para todas as distros, e o `.vhdx` nunca é apagado.\n\n'
         'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
     )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',

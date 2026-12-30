@@ -29,6 +29,25 @@ pub enum DockerUnavailableReason {
     Timeout,
 }
 
+/// Espaço ocupado e recuperável de um bloco do `docker system df` (WP4).
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerUsage {
+    pub size_bytes: u64,
+    pub reclaimable_bytes: u64,
+}
+
+/// Resumo dos quatro blocos do Docker: imagens, contentores, volumes locais
+/// e build cache.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerSummary {
+    pub images: DockerUsage,
+    pub containers: DockerUsage,
+    pub local_volumes: DockerUsage,
+    pub build_cache: DockerUsage,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerReport {
@@ -36,8 +55,12 @@ pub struct DockerReport {
     pub reason: Option<DockerUnavailableReason>,
     /// Detalhe do erro da CLI (stderr), quando existir.
     pub detail: Option<String>,
+    /// Resumo `Size`/`Reclaimable` dos quatro blocos (WP4).
+    pub summary: Option<DockerSummary>,
     /// Imagens dangling (deteção + medição; remoção só por seleção+confirmação).
     pub dangling_images: Vec<DevArtifact>,
+    /// Entradas do build cache (`buildx du`), removíveis só por id confirmado.
+    pub build_cache: Vec<DevArtifact>,
     /// Volumes não utilizados por contêineres — nunca apagados automaticamente.
     pub unused_volumes: Vec<DevArtifact>,
 }
@@ -91,6 +114,27 @@ pub fn collect_docker(run: DockerRunner) -> DockerReport {
         return unavailable(reason, &version.stderr);
     }
 
+    // WP4: resumo Size/Reclaimable dos 4 blocos (best-effort: uma versão
+    // antiga do Docker que não suporte `--format` não invalida a análise).
+    let df = run(&[
+        "system",
+        "df",
+        "--format",
+        "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}",
+    ]);
+    let summary = if df.ok {
+        parse_system_df(&df.stdout)
+    } else {
+        None
+    };
+    // `system df -v` dá o tamanho real por volume local (antes reportado como 0).
+    let df_verbose = run(&["system", "df", "-v"]);
+    let volume_sizes = if df_verbose.ok {
+        parse_volume_sizes(&df_verbose.stdout)
+    } else {
+        std::collections::HashMap::new()
+    };
+
     let images = run(&[
         "image",
         "ls",
@@ -106,35 +150,44 @@ pub fn collect_docker(run: DockerRunner) -> DockerReport {
     if !volumes.ok {
         return command_failed(&volumes);
     }
+    // Build cache: `buildx du`, com fallback para `builder du`.
+    let mut build = run(&["buildx", "du", "--format", "{{.ID}}\t{{.Size}}"]);
+    if !build.ok {
+        build = run(&["builder", "du", "--format", "{{.ID}}\t{{.Size}}"]);
+    }
 
     DockerReport {
         available: true,
         reason: None,
         detail: None,
+        summary,
         dangling_images: images
             .stdout
             .lines()
             .filter_map(parse_image_line)
             .collect(),
+        build_cache: if build.ok {
+            build.stdout.lines().filter_map(parse_build_cache_line).collect()
+        } else {
+            Vec::new()
+        },
         unused_volumes: volumes
             .stdout
             .lines()
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .map(unused_volume)
+            .map(|name| unused_volume(name, volume_sizes.get(name).copied().unwrap_or(0)))
             .collect(),
     }
 }
 
 /// Volume não utilizado: nunca apagável pela app — apagar um volume pode
 /// perder dados, exige confirmação manual do utilizador.
-fn unused_volume(name: &str) -> DevArtifact {
+fn unused_volume(name: &str, size_bytes: u64) -> DevArtifact {
     DevArtifact {
         artifact_type: DevArtifactType::DockerVolume,
         path: name.to_string(),
-        // O Docker não expõe o tamanho do volume sem `inspect` por volume;
-        // reportado como 0 (desconhecido) nesta etapa mínima.
-        size_bytes: 0,
+        size_bytes,
         protected: false,
         removal: DevRemoval::NotRemovable {
             reason: DevNotRemovableReason::ManualConfirmation,
@@ -146,12 +199,97 @@ fn unused_volume(name: &str) -> DevArtifact {
     }
 }
 
+/// Interpreta `docker system df --format "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"`.
+pub fn parse_system_df(stdout: &str) -> Option<DockerSummary> {
+    let mut summary = DockerSummary::default();
+    let mut rows = 0;
+    for line in stdout.lines() {
+        let mut cols = line.split('\t');
+        let (Some(kind), Some(size), Some(reclaimable)) = (cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        let usage = DockerUsage {
+            size_bytes: parse_docker_size(size.trim()),
+            reclaimable_bytes: parse_docker_size(reclaimable.trim()),
+        };
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "images" => summary.images = usage,
+            "containers" => summary.containers = usage,
+            "local volumes" => summary.local_volumes = usage,
+            "build cache" => summary.build_cache = usage,
+            _ => continue,
+        }
+        rows += 1;
+    }
+    (rows > 0).then_some(summary)
+}
+
+/// Interpreta a secção «Local Volumes space usage:» de `docker system df -v`.
+pub fn parse_volume_sizes(stdout: &str) -> std::collections::HashMap<String, u64> {
+    let mut map = std::collections::HashMap::new();
+    let mut in_section = false;
+    let mut header_seen = false;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Local Volumes space usage") {
+            in_section = true;
+            header_seen = false;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if header_seen {
+                break;
+            }
+            continue;
+        }
+        if !header_seen {
+            header_seen = true;
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let Some(name) = cols.next() else { continue };
+        if name.eq_ignore_ascii_case("<none>") {
+            continue;
+        }
+        // Formato: VOLUME NAME  LINKS  SIZE (a última coluna é o tamanho).
+        if let Some(size) = cols.last() {
+            map.insert(name.to_string(), parse_docker_size(size));
+        }
+    }
+    map
+}
+
+fn parse_build_cache_line(line: &str) -> Option<DevArtifact> {
+    let (id, size) = line.split_once('\t')?;
+    let id = id.trim();
+    if id.is_empty() || id.starts_with('-') {
+        return None;
+    }
+    Some(DevArtifact {
+        artifact_type: DevArtifactType::DockerBuildCache,
+        path: id.to_string(),
+        size_bytes: parse_docker_size(size.trim()),
+        protected: false,
+        removal: DevRemoval::DockerBuildCache,
+        impact: CacheImpact::Safe,
+        requires_close: false,
+        last_modified_ms: None,
+        requires_admin: false,
+    })
+}
+
 fn unavailable(reason: DockerUnavailableReason, detail: &str) -> DockerReport {
     DockerReport {
         available: false,
         reason: Some(reason),
         detail: non_empty(detail),
+        summary: None,
         dangling_images: Vec::new(),
+        build_cache: Vec::new(),
         unused_volumes: Vec::new(),
     }
 }
@@ -248,6 +386,40 @@ pub fn delete_docker_images(
         .collect()
 }
 
+/// WP4: apaga APENAS entradas confirmadas do build cache, por id, via
+/// `docker buildx prune --filter id=<id> -f`. Nunca invoca
+/// `docker system prune -a` nem `docker volume rm`. Em `Simulate` não escreve.
+pub fn delete_docker_build_cache(
+    run: DockerRunner,
+    ids: &[String],
+    mode: DeleteMode,
+) -> Vec<DeleteItemResult> {
+    ids.iter()
+        .map(|id| {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return make_result(id, DeleteStatus::Protected, 0, 0, None, None);
+            }
+            if mode == DeleteMode::Simulate {
+                return make_result(id, DeleteStatus::Simulated, 0, 0, None, None);
+            }
+            let outcome = run(&["buildx", "prune", "--filter", &format!("id={trimmed}"), "-f"]);
+            if outcome.ok {
+                make_result(
+                    id,
+                    DeleteStatus::Deleted,
+                    0,
+                    0,
+                    Some(DeleteReason::DockerPermanent),
+                    None,
+                )
+            } else {
+                make_result(id, DeleteStatus::Failed, 0, 0, None, non_empty(&outcome.stderr))
+            }
+        })
+        .collect()
+}
+
 /// Runner real: `docker <args>` sem janela de consola, com timeout.
 pub fn run_docker_cli(args: &[&str]) -> DockerRun {
     let mut command = Command::new("docker");
@@ -313,6 +485,9 @@ mod tests {
         version: DockerRun,
         images_stdout: String,
         volumes_stdout: String,
+        df_summary_stdout: String,
+        df_verbose_stdout: String,
+        buildx_stdout: String,
         rmi_fail: Vec<String>,
     }
 
@@ -321,8 +496,18 @@ mod tests {
             self.calls.push(args.join(" "));
             match args.first().copied().unwrap_or("") {
                 "version" => self.version.clone(),
+                "system" => match args.get(1).copied().unwrap_or("") {
+                    "df" if args.contains(&"-v") => ok_run(&self.df_verbose_stdout),
+                    "df" => ok_run(&self.df_summary_stdout),
+                    _ => failed_run(false, false, "unexpected system command"),
+                },
                 "image" => ok_run(&self.images_stdout),
                 "volume" => ok_run(&self.volumes_stdout),
+                "buildx" | "builder" => match args.get(1).copied().unwrap_or("") {
+                    "du" => ok_run(&self.buildx_stdout),
+                    "prune" => ok_run(""),
+                    _ => failed_run(false, false, "unexpected buildx command"),
+                },
                 "rmi" => {
                     let id = args.get(1).copied().unwrap_or("");
                     if self.rmi_fail.iter().any(|failed| failed == id) {
@@ -342,6 +527,9 @@ mod tests {
             version: ok_run("27.3.1"),
             images_stdout: "aaa111\t10MB\nbbb222\t1.5GB".to_string(),
             volumes_stdout: "vol-a\nvol-b".to_string(),
+            df_summary_stdout: "Images\t2GB\t500MB\nContainers\t100MB\t20MB\nLocal Volumes\t3GB\t1GB\nBuild Cache\t900MB\t400MB\n".to_string(),
+            df_verbose_stdout: "Local Volumes space usage:\n\nVOLUME NAME   LINKS   SIZE\nvol-a   0   2GB\nvol-b   1   1GB\n\nBuild cache usage: 900MB\n".to_string(),
+            buildx_stdout: "bc-1\t12MB\nbc-2\t1GB".to_string(),
             rmi_fail: Vec::new(),
         }
     }
@@ -368,7 +556,20 @@ mod tests {
             .iter()
             .all(|image| image.removal == DevRemoval::DockerImage));
 
+        let summary = report.summary.expect("resumo system df");
+        assert_eq!(summary.images.size_bytes, 2 * 1024u64.pow(3));
+        assert_eq!(summary.images.reclaimable_bytes, 500 * 1024u64.pow(2));
+        assert_eq!(summary.local_volumes.reclaimable_bytes, 1024u64.pow(3));
+        assert_eq!(summary.build_cache.reclaimable_bytes, 400 * 1024u64.pow(2));
+
+        assert_eq!(report.build_cache.len(), 2);
+        assert_eq!(report.build_cache[0].path, "bc-1");
+        assert_eq!(report.build_cache[0].size_bytes, 12 * 1024u64.pow(2));
+        assert!(report.build_cache.iter().all(|c| c.removal == DevRemoval::DockerBuildCache));
+
         assert_eq!(report.unused_volumes.len(), 2);
+        assert_eq!(report.unused_volumes[0].size_bytes, 2 * 1024u64.pow(3));
+        assert_eq!(report.unused_volumes[1].size_bytes, 1024u64.pow(3));
         // Volumes nunca apagados automaticamente.
         assert!(report.unused_volumes.iter().all(|volume| volume.removal
             == DevRemoval::NotRemovable {
@@ -380,8 +581,11 @@ mod tests {
             fake.calls,
             vec![
                 "version --format {{.Server.Version}}",
+                "system df --format {{.Type}}\t{{.Size}}\t{{.Reclaimable}}",
+                "system df -v",
                 "image ls --filter dangling=true --format {{.ID}}\t{{.Size}}",
                 "volume ls --filter dangling=true --format {{.Name}}",
+                "buildx du --format {{.ID}}\t{{.Size}}",
             ]
         );
     }
@@ -437,7 +641,15 @@ mod tests {
             Some("permission denied on the docker socket")
         );
         assert!(report.unused_volumes.is_empty());
-        assert_eq!(calls, vec!["version --format {{.Server.Version}}", "image ls --filter dangling=true --format {{.ID}}\t{{.Size}}"]);
+        assert_eq!(
+            calls,
+            vec![
+                "version --format {{.Server.Version}}",
+                "system df --format {{.Type}}\t{{.Size}}\t{{.Reclaimable}}",
+                "system df -v",
+                "image ls --filter dangling=true --format {{.ID}}\t{{.Size}}",
+            ]
+        );
     }
 
     #[test]
@@ -488,5 +700,39 @@ mod tests {
         assert_eq!(results[1].status, DeleteStatus::Simulated);
         assert_eq!(results[2].status, DeleteStatus::Protected);
         assert!(fake.calls.is_empty(), "Simulate não chama a CLI Docker: {:?}", fake.calls);
+    }
+
+    #[test]
+    fn build_cache_deletion_only_prunes_confirmed_ids_and_never_prunes_all() {
+        let mut fake = working_fake();
+        let ids = vec!["bc-1".to_string(), "-a".to_string()];
+        let results = delete_docker_build_cache(&mut |args| fake.handle(args), &ids, DeleteMode::Permanent);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].status, DeleteStatus::Deleted);
+        assert_eq!(results[1].status, DeleteStatus::Protected);
+        assert_eq!(fake.calls, vec!["buildx prune --filter id=bc-1 -f"]);
+
+        let mut fake2 = working_fake();
+        let results = delete_docker_build_cache(&mut |args| fake2.handle(args), &ids, DeleteMode::Simulate);
+        assert_eq!(results[0].status, DeleteStatus::Simulated);
+        assert_eq!(results[1].status, DeleteStatus::Protected);
+        assert!(fake2.calls.is_empty(), "Simulate não chama a CLI Docker");
+    }
+
+    #[test]
+    fn parses_system_df_and_verbose_volume_sizes() {
+        assert!(parse_system_df("unsupported").is_none());
+        let summary = parse_system_df(
+            "Images\t2GB\t500MB\nContainers\t100MB\t20MB\nLocal Volumes\t3GB\t1GB\nBuild Cache\t900MB\t400MB\n",
+        )
+        .unwrap();
+        assert_eq!(summary.containers.size_bytes, 100 * 1024 * 1024);
+        assert_eq!(summary.local_volumes.reclaimable_bytes, 1024 * 1024 * 1024);
+        let sizes = parse_volume_sizes(
+            "Images space usage:\n\nREPOSITORY   SIZE\n\nLocal Volumes space usage:\n\nVOLUME NAME   LINKS   SIZE\nvol-a   0   2GB\n<none>   1   1GB\nvol-b   2   512kB\n\nBuild cache usage: 900MB\n",
+        );
+        assert_eq!(sizes.get("vol-a"), Some(&(2 * 1024u64.pow(3))));
+        assert_eq!(sizes.get("vol-b"), Some(&(512 * 1024)));
+        assert!(!sizes.contains_key("<none>"));
     }
 }

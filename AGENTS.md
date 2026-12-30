@@ -173,21 +173,46 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     30-day rotation) record typed counts/reasons only (no personal paths) and are
     NEVER written in `Simulate` (zero disk writes in simulation). Diagnostic ZIP
     uses pure-Rust STORE writer (no new crates).
-- Developer VHDX compaction & cache table (M3.1/M3.2/M3.3):
-  - `core/vhdx.rs` discovers `ext4.vhdx` under `%LOCALAPPDATA%\Packages\*\LocalState\`
-    and Docker Desktop VHDX paths; **never deletes a `.vhdx`**, only compacts via
-    `wsl --shutdown` + `Optimize-VHD -Mode Full` (Hyper-V) or `diskpart`
-    (`attach vdisk readonly` → `compact vdisk` → `detach vdisk`). Atomic job/result
-    files; `--compact-vhdx <job.json>` headless worker dispatched in `main.rs`
-    BEFORE Tauri/WebView via `elevation::launch_elevated_args`.
-  - `core/developer.rs`: typed `CACHE_LOCATIONS: &[CacheLocation]` with `Base`,
+- Developer VHDX compaction & cache table (M3.1/M3.2/M3.3, WP3/WP4 beta.10):
+  - `core/vhdx.rs` discovers `ext4.vhdx` under
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\<GUID>\BasePath`
+    (enriched with `wsl -l -v` distro name/state and `wsl --version` sparse
+    support), with the `%LOCALAPPDATA%\Packages\*\LocalState\` and Docker
+    Desktop VHDX paths as fallback; **never deletes a `.vhdx`**, only compacts.
+    WSL plans add `CompactStep::WslFstrim` (`wsl -d <distro> -- fstrim -a`)
+    before `WslShutdown`, then `Optimize-VHD -Mode Full` (Hyper-V) or `diskpart`
+    (`attach vdisk readonly` → `compact vdisk` → `detach vdisk`), and optionally
+    `WslSetSparse` (`wsl --manage <distro> --set-sparse true`) via
+    `enable_vhdx_sparse`; `validate_job` strictly enforces step order and forbids
+    WSL steps for Docker Desktop. `WslFstrim`/`WslSetSparse` are best-effort;
+    compaction failure still fails the job; timeout never kills the worker.
+    Atomic job/result files; `--compact-vhdx <job.json>` headless worker
+    dispatched in `main.rs` BEFORE Tauri/WebView via
+    `elevation::launch_elevated_args`. UI warns explicitly that `wsl --shutdown`
+    stops **all** WSL distros.
+  - `core/developer.rs`: typed `CACHE_LOCATIONS: &[CacheLocation]` with `Base`
+    (including `RoamingAppData`, `EnvOrHome`, `EnvOrLocalAppData`),
     `CacheImpact { Safe, Redownload, ManualOnly }`, `requires_close`,
-    `requires_admin`. `ManualOnly` artifacts are `DevRemoval::NotRemovable` and
-    never auto-removable; Unity `Library` guarded by
-    `ProjectSettings/ProjectVersion.txt`. `DevArtifact.last_modified_ms` comes
-    from `scan::tree_stats` (project age shown in UI). `measure_caches` and
+    `requires_admin`. WP3 adds regenerable caches for bun, deno, uv, Poetry,
+    VS Code `CachedData`/`Cache` (never `User`), vcpkg, Conan v1/v2, CMake,
+    node-gyp, Docker buildx and Android build-cache; `ManualOnly` artifacts
+    (Hugging Face/Ollama models) are `DevRemoval::NotRemovable` and never
+    auto-removable; Unity `Library` guarded by
+    `ProjectSettings/ProjectVersion.txt`. `suggest_developer_roots` proposes
+    existing project roots as an **optional** UI panel only — `developer.ts`
+    never preselects roots. `DevArtifact.last_modified_ms` comes from
+    `scan::tree_stats` (project age shown in UI). `measure_caches` and
     `analyze_developer_roots` measure independent rows/roots through
     `core::parallel::map_ordered` (pool `clamp(2, 8)`, order preserved).
+  - `core/docker.rs` + `commands/developer.rs` (WP4): `collect_docker` runs
+    `docker system df --format`, `docker system df -v`, `docker buildx du`
+    (fallback `docker builder du`) and the existing dangling-image/volume
+    commands; `DockerReport.summary` feeds four UI blocks (Images, Containers,
+    Local Volumes, Build Cache) with size/reclaimable.
+    `delete_docker_build_cache` only prunes confirmed IDs via
+    `docker buildx prune --filter id=<id> -f` through `DeleteDialog` and
+    `DeleteMode`; volumes stay `NotRemovable { ManualConfirmation }`.
+    **Never** invoke `docker system prune -a` or `docker volume rm`.
   - `core/parallel.rs`: shared `map_ordered(count, f)` (`std::thread::scope`,
     work queue + indexed result slots); reuse it for independent read-only
     measurements instead of ad-hoc parallel maps. `analyze_system_clean` uses

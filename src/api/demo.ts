@@ -328,6 +328,17 @@ export async function globalCaches(): Promise<DevRootReport[]> {
     ["nugetPackages", ".nuget\\packages", 1920, "redownload", false, 75],
     ["playwrightBrowsers", "AppData\\Local\\ms-playwright", 2210, "redownload", false, 10],
     ["puppeteerCache", ".cache\\puppeteer", 640, "redownload", false, 55],
+    ["bunCache", "AppData\\Local\\bun\\install\\cache", 420, "redownload", false, 8],
+    ["denoCache", "AppData\\Local\\deno\\cache", 780, "redownload", false, 12],
+    ["uvCache", "AppData\\Local\\uv\\cache", 350, "redownload", false, 3],
+    ["poetryCache", "AppData\\Roaming\\pypoetry\\Cache", 260, "redownload", false, 25],
+    ["vsCodeCachedData", "AppData\\Roaming\\Code\\CachedData", 510, "safe", true, 1],
+    ["vcpkgCache", "AppData\\Local\\vcpkg", 1980, "redownload", false, 40],
+    ["conanCache", ".conan2\\p", 1120, "redownload", false, 33],
+    ["cmakeCache", "AppData\\Local\\CMake\\Cache", 190, "safe", false, 18],
+    ["nodeGypCache", "AppData\\Local\\node-gyp", 140, "redownload", false, 50],
+    ["dockerBuildxCache", "AppData\\Local\\Docker\\buildx", 2340, "safe", true, 2],
+    ["androidBuildCache", "AppData\\Local\\Android\\build-cache", 890, "safe", false, 14],
   ];
   return dirs
     .map(([artifactType, suffix, size, impact, requiresClose, ageDays]) => {
@@ -365,12 +376,40 @@ export async function docker(): Promise<DockerReport> {
     available: true,
     reason: null,
     detail: null,
+    summary: {
+      images: { sizeBytes: 6_400_000_000, reclaimableBytes: 640_000_000 },
+      containers: { sizeBytes: 320_000_000, reclaimableBytes: 20_000_000 },
+      localVolumes: { sizeBytes: 3_600_000_000, reclaimableBytes: 1_050_000_000 },
+      buildCache: { sizeBytes: 2_400_000_000, reclaimableBytes: 1_200_000_000 },
+    },
     danglingImages: [
       {
         ...item("sha256:demo-api", 610),
         artifactType: "dockerImage" as const,
         protected: false,
         removal: { code: "dockerImage" as const },
+        impact: "safe" as const,
+        requiresClose: false,
+        lastModifiedMs: null,
+        requiresAdmin: false,
+      },
+    ].filter(remaining),
+    buildCache: [
+      {
+        ...item("bc-demo-01", 1200),
+        artifactType: "dockerBuildCache" as const,
+        protected: false,
+        removal: { code: "dockerBuildCache" as const },
+        impact: "safe" as const,
+        requiresClose: false,
+        lastModifiedMs: null,
+        requiresAdmin: false,
+      },
+      {
+        ...item("bc-demo-02", 340),
+        artifactType: "dockerBuildCache" as const,
+        protected: false,
+        removal: { code: "dockerBuildCache" as const },
         impact: "safe" as const,
         requiresClose: false,
         lastModifiedMs: null,
@@ -390,6 +429,21 @@ export async function docker(): Promise<DockerReport> {
       },
     ],
   };
+}
+
+export async function suggestRoots(roots: string[]): Promise<string[]> {
+  await wait();
+  const candidates = [
+    "C:\\Users\\Demo\\source",
+    "C:\\Users\\Demo\\Documents\\GitHub",
+    "C:\\Users\\Demo\\repos",
+    "C:\\Projetos",
+  ];
+  const norm = (p: string) => p.toLowerCase().replace(/\//g, "\\").replace(/\\+$/, "") + "\\";
+  const existing = roots.map(norm);
+  return candidates.filter(
+    (p) => !existing.some((r) => norm(p).startsWith(r) || r.startsWith(norm(p))),
+  );
 }
 
 export async function developer(roots: string[]): Promise<DeveloperScanReport> {
@@ -531,6 +585,18 @@ export async function removeDocker(
       reason: "dockerPermanent" as const,
     };
   });
+}
+
+export async function removeDockerBuildCache(
+  ids: string[],
+  mode: DeleteMode,
+): Promise<DeleteItemResult[]> {
+  return removeDocker(ids, mode);
+}
+
+export async function enableVhdxSparse(disk: VhdxDisk): Promise<boolean> {
+  await wait();
+  return disk.kind === "wsl" && disk.sparseSupported === true;
 }
 
 export async function getRestorePointStatus(): Promise<import("./commands").RestorePointStatusReport> {
@@ -865,6 +931,9 @@ let vhdxDisks: VhdxDisk[] = [
     path: "C:\\Users\\Alex\\AppData\\Local\\Packages\\CanonicalGroupLimited.Ubuntu22.04LTS_79rhkp1fndgsc\\LocalState\\ext4.vhdx",
     sizeBytes: Math.round(18.4 * GB),
     kind: "wsl",
+    distroName: "Ubuntu-22.04",
+    distroState: "Stopped",
+    sparseSupported: true,
   },
   {
     id: "vhdx-docker",

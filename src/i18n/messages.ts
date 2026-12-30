@@ -15,6 +15,7 @@ import type {
   CacheImpact,
   VhdxKind,
   CompactStatus,
+  CompactStep,
   ScanBackend,
   FileTypeCategory,
   AppRuleRisk,
@@ -362,6 +363,18 @@ export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
   playwrightBrowsers: "Browsers Playwright",
   puppeteerCache: "Cache Puppeteer",
   unityLibrary: "Library do Unity",
+  bunCache: "Cache Bun",
+  denoCache: "Cache Deno",
+  uvCache: "Cache uv",
+  poetryCache: "Cache Poetry",
+  vsCodeCachedData: "Cache do VS Code (CachedData / Code Cache)",
+  vcpkgCache: "Cache binário vcpkg",
+  conanCache: "Cache Conan",
+  cmakeCache: "Cache CMake",
+  nodeGypCache: "Cache node-gyp",
+  dockerBuildxCache: "Cache local Docker buildx",
+  androidBuildCache: "Cache de build Android",
+  dockerBuildCache: "Build cache Docker",
 };
 
 export const DEV_NOT_REMOVABLE_MESSAGES: Record<DevNotRemovableReason, string> = {
@@ -401,7 +414,19 @@ export const DEVELOPER_MESSAGES = {
     `${count} ${count === 1 ? "artefacto" : "artefactos"} · ${size}`,
   dockerTitle: "Docker",
   dockerUnavailable: "Docker indisponível —",
+  dockerSummaryTitle: "Espaço por categoria (docker system df)",
+  dockerSummarySize: "Ocupado",
+  dockerSummaryReclaimable: "Recuperável",
+  dockerSummaryLabels: {
+    images: "Imagens",
+    containers: "Contentores",
+    localVolumes: "Volumes locais",
+    buildCache: "Build cache",
+  },
   dockerImagesTitle: "Imagens órfãs (dangling)",
+  dockerBuildCacheTitle: "Build cache (buildx)",
+  dockerBuildCacheNote:
+    "Apaga apenas as entradas de build cache selecionadas e confirmadas, pelo respetivo id.",
   dockerVolumesTitle: "Volumes não utilizados",
   dockerVolumesNote:
     "Os volumes não são apagados automaticamente: apagar um volume pode perder dados e exige confirmação manual.",
@@ -461,7 +486,11 @@ export const DEVELOPER_MESSAGES = {
   ageYears: (years: number) =>
     `há ${years} ${years === 1 ? "ano" : "anos"}`,
   toolsLocationsExtraText:
-    "Também mede Go, Composer, Maven, conda, NuGet (pacotes), Playwright, Puppeteer, Hugging Face e Ollama (estes dois últimos só para consulta).",
+    "Também mede Go, Composer, Maven, conda, NuGet (pacotes), Playwright, Puppeteer, Bun, Deno, uv, Poetry, VS Code (CachedData / Cache), vcpkg, Conan, CMake, node-gyp, Docker buildx, Android build-cache, Hugging Face e Ollama (estes dois últimos só para consulta).",
+  suggestionsTitle: "Sugestões de pastas de projetos",
+  suggestionsIntro:
+    "Pastas detetadas no teu perfil. Nunca são adicionadas automaticamente — usa «Adicionar» apenas nas que quiseres analisar.",
+  addSuggestionButton: "Adicionar",
 };
 
 // M3.1 — WSL2 e Docker Desktop (compactar vhdx, nunca apagar)
@@ -469,20 +498,39 @@ export const DEVELOPER_MESSAGES = {
 export const VHDX_MESSAGES = {
   title: "Discos virtuais WSL e Docker Desktop",
   intro:
-    "Os ficheiros .vhdx guardam dados de distribuições WSL e do Docker Desktop. O Cleanarator nunca os apaga: só os compacta para recuperar espaço livre interno, sempre com confirmação e administrador.",
+    "Os ficheiros .vhdx guardam dados de distribuições WSL e do Docker Desktop. O Cleanarator nunca os apaga: só os compacta para recuperar espaço livre interno, com `fstrim` na distro (quando identificada) e confirmação + administrador. Em WSL 2.4+ podes também ativar ficheiros esparsos sem UAC.",
   analyzeButton: "Procurar discos virtuais",
   analyzing: "A procurar discos virtuais…",
   noneFound:
     "Não foram encontrados discos virtuais WSL ou Docker Desktop neste perfil.",
   sizeLabel: (size: string) => `${size} ocupados`,
+  shutdownWarning:
+    "Aviso: `wsl --shutdown` para TODAS as distribuições WSL em execução, não apenas a selecionada. Guarda o trabalho antes de continuar.",
   kindLabels: {
     wsl: "WSL",
     dockerDesktop: "Docker Desktop",
   } as Record<VhdxKind, string>,
+  stateLabels: {
+    running: "Em execução",
+    stopped: "Parada",
+    installing: "A instalar",
+    uninstalling: "A desinstalar",
+    converting: "A converter",
+  },
+  sparseButton: "Ativar esparso (sem UAC)",
+  sparseDone: "Ficheiro esparso ativado para esta distribuição.",
+  sparseFailed: "Não foi possível ativar o ficheiro esparso.",
+  stepLabels: {
+    wslFstrim: "fstrim na distro",
+    wslShutdown: "wsl --shutdown",
+    diskpartCompact: "diskpart (compact vdisk)",
+    optimizeVhd: "Optimize-VHD -Mode Full",
+    wslSetSparse: "wsl --manage --set-sparse true",
+  } as Record<CompactStep, string>,
   compactButton: "Compactar…",
   confirmTitle: (label: string) => `Compactar «${label}»`,
   confirmBody: (path: string) =>
-    `Vai ser pedido administrador (UAC). Passos: wsl --shutdown (se aplicável) e Optimize-VHD -Mode Full (quando o Hyper-V existe) ou diskpart (attach readonly → compact vdisk → detach). O ficheiro ${path} nunca é apagado — só compactado.`,
+    `Vai ser pedido administrador (UAC). Passos: fstrim na distro (quando identificada), wsl --shutdown (para todas as distros WSL), e Optimize-VHD -Mode Full (se o Hyper-V existe) ou diskpart (attach readonly → compact vdisk → detach), seguido de --set-sparse true quando suportado. O ficheiro ${path} nunca é apagado — só compactado.`,
   confirmAdminNote: "Requer administrador (um aviso UAC).",
   demoNotice: "Demonstração: a compactação é simulada; nenhum ficheiro real é alterado.",
   confirmButton: "Compactar (pedir administrador)",

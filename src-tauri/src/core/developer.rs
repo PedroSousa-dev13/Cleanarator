@@ -6,7 +6,7 @@ use crate::core::parallel::map_ordered;
 use crate::core::scan::{ScanError, tree_stats};
 use serde::Serialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +25,7 @@ pub enum DevArtifactType {
     YarnCache,
     DockerImage,
     DockerVolume,
+    DockerBuildCache,
     // M3.2: caches extra (tabela tipada `CACHE_LOCATIONS`).
     GoBuildCache,
     GoModCache,
@@ -37,6 +38,18 @@ pub enum DevArtifactType {
     PlaywrightBrowsers,
     PuppeteerCache,
     UnityLibrary,
+    // WP3: caches globais adicionais de ferramentas comuns.
+    BunCache,
+    DenoCache,
+    UvCache,
+    PoetryCache,
+    VsCodeCachedData,
+    VcpkgCache,
+    ConanCache,
+    CmakeCache,
+    NodeGypCache,
+    DockerBuildxCache,
+    AndroidBuildCache,
 }
 
 /// Impacto de limpar um artefacto (M3.2).
@@ -75,6 +88,9 @@ pub enum DevRemoval {
     /// Imagem Docker órfã: removida via `docker rmi`, só quando selecionada
     /// e confirmada.
     DockerImage,
+    /// Entrada de build cache: removida via `docker buildx prune --filter id=`,
+    /// só quando selecionada e confirmada (nunca `docker system prune -a`).
+    DockerBuildCache,
     /// Não é apagado pela app; reportado com motivo.
     NotRemovable { reason: DevNotRemovableReason },
 }
@@ -122,9 +138,14 @@ pub fn global_caches(blocklist: &Blocklist) -> Result<Vec<DevRootReport>, ScanEr
     let cargo = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(&home).join(".cargo"));
+    let roaming = std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&home).join("AppData\\Roaming"));
     Ok(measure_caches(
         Path::new(&home),
         Path::new(&local),
+        &roaming,
         &cargo,
         blocklist,
     ))
@@ -209,18 +230,35 @@ pub const CACHE_LOCATIONS: &[CacheLocation] = &[
     cache("nuget-packages", ".NET / NuGet", Base::EnvOrHome("NUGET_PACKAGES", ".nuget/packages"), "", DevArtifactType::NugetPackages, CacheImpact::Redownload, false),
     cache("playwright-browsers", "Playwright", Base::LocalAppData, "ms-playwright", DevArtifactType::PlaywrightBrowsers, CacheImpact::Redownload, false),
     cache("puppeteer-cache", "Puppeteer", Base::Home, ".cache/puppeteer", DevArtifactType::PuppeteerCache, CacheImpact::Redownload, false),
+    // WP3 — caches regeneráveis de ferramentas comuns (nunca bin/config/credenciais/modelos).
+    cache("bun-cache", "Bun", Base::EnvOrLocalAppData("BUN_INSTALL_CACHE_DIR", "bun\\install\\cache"), "", DevArtifactType::BunCache, CacheImpact::Redownload, false),
+    cache("deno-cache", "Deno", Base::EnvOrLocalAppData("DENO_DIR", "deno\\cache"), "", DevArtifactType::DenoCache, CacheImpact::Redownload, false),
+    cache("uv-cache", "Python / uv", Base::EnvOrLocalAppData("UV_CACHE_DIR", "uv\\cache"), "", DevArtifactType::UvCache, CacheImpact::Redownload, false),
+    cache("poetry-cache", "Python / Poetry", Base::RoamingAppData, "pypoetry\\Cache", DevArtifactType::PoetryCache, CacheImpact::Redownload, false),
+    cache("vscode-cachedata", "VS Code", Base::RoamingAppData, "Code\\CachedData", DevArtifactType::VsCodeCachedData, CacheImpact::Safe, true),
+    cache("vscode-codecache", "VS Code", Base::LocalAppData, "Code\\Cache", DevArtifactType::VsCodeCachedData, CacheImpact::Safe, true),
+    cache("vcpkg-cache", "C++ / vcpkg", Base::EnvOrLocalAppData("VCPKG_DEFAULT_BINARY_CACHE", "vcpkg"), "", DevArtifactType::VcpkgCache, CacheImpact::Redownload, false),
+    cache("conan-cache-v1", "C++ / Conan", Base::LocalAppData, "Conan", DevArtifactType::ConanCache, CacheImpact::Redownload, false),
+    cache("conan-cache-v2", "C++ / Conan", Base::Home, ".conan2\\p", DevArtifactType::ConanCache, CacheImpact::Redownload, false),
+    cache("cmake-cache", "C++ / CMake", Base::EnvOrLocalAppData("CMAKE_CACHE_DIR", "CMake\\Cache"), "", DevArtifactType::CmakeCache, CacheImpact::Safe, false),
+    cache("node-gyp-cache", "Node.js / node-gyp", Base::LocalAppData, "node-gyp", DevArtifactType::NodeGypCache, CacheImpact::Redownload, false),
+    cache("docker-buildx", "Docker / buildx", Base::LocalAppData, "Docker\\buildx", DevArtifactType::DockerBuildxCache, CacheImpact::Safe, true),
+    cache("android-build-cache", "Android", Base::EnvOrLocalAppData("ANDROID_BUILD_CACHE", "Android\\build-cache"), "", DevArtifactType::AndroidBuildCache, CacheImpact::Safe, false),
 ];
 
-fn resolve_base(base: Base, home: &Path, local: &Path, cargo: &Path) -> Option<std::path::PathBuf> {
+fn resolve_base(
+    base: Base,
+    home: &Path,
+    local: &Path,
+    roaming: &Path,
+    cargo: &Path,
+) -> Option<PathBuf> {
     match base {
         Base::CargoHome => Some(cargo.to_path_buf()),
         Base::Home => Some(home.to_path_buf()),
         Base::LocalAppData => Some(local.to_path_buf()),
         // M5.1: `%APPDATA%`, ou `AppData\Roaming` relativo à home se ausente.
-        Base::RoamingAppData => std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| Some(home.join("AppData\\Roaming"))),
+        Base::RoamingAppData => Some(roaming.to_path_buf()),
         Base::EnvOrHome(var, rel) => std::env::var_os(var)
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from)
@@ -235,6 +273,7 @@ fn resolve_base(base: Base, home: &Path, local: &Path, cargo: &Path) -> Option<s
 fn measure_caches(
     home: &Path,
     local: &Path,
+    roaming: &Path,
     cargo: &Path,
     blocklist: &Blocklist,
 ) -> Vec<DevRootReport> {
@@ -243,7 +282,7 @@ fn measure_caches(
     // de omissão (NotFound / base inválida).
     let mut prepared = Vec::new();
     for location in CACHE_LOCATIONS {
-        let Some(base) = resolve_base(location.base, home, local, cargo) else {
+        let Some(base) = resolve_base(location.base, home, local, roaming, cargo) else {
             continue;
         };
         if !base.is_absolute() || base.parent().is_none() {
@@ -497,6 +536,50 @@ fn map_io_error(err: &std::io::Error) -> ScanError {
     }
 }
 
+/// WP3: sugestões opcionais de raízes de projetos. Nunca são pré-selecionadas:
+/// a UI apresenta-as para o utilizador adicionar com clique explícito. Só
+/// devolve pastas que existem no disco e que não estão já cobertas por `roots`.
+pub fn suggest_developer_roots_in(home: &Path, roots: &[String]) -> Vec<String> {
+    let normalized = |text: &str| {
+        let lower = text.trim().to_ascii_lowercase().replace('/', "\\");
+        format!("{}\\", lower.trim_end_matches('\\'))
+    };
+    let existing: Vec<String> = roots.iter().map(|r| normalized(r)).collect();
+    let candidates = [
+        home.join("source"),
+        home.join("source\\repos"),
+        home.join("Documents\\GitHub"),
+        home.join("Documents\\Projects"),
+        home.join("git"),
+        home.join("repos"),
+        home.join("dev"),
+        home.join("workspace"),
+        PathBuf::from("C:\\Projetos"),
+        PathBuf::from("D:\\Projetos"),
+    ];
+    let mut out: Vec<String> = candidates
+        .iter()
+        .filter(|path| crate::core::scan::plain_metadata(path).is_ok_and(|m| m.is_dir()))
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| {
+            let key = normalized(path);
+            !existing.iter().any(|root| {
+                key.starts_with(root.as_str()) || root.starts_with(key.as_str())
+            })
+        })
+        .collect();
+    out.sort_by_key(|path| path.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
+pub fn suggest_developer_roots(roots: &[String]) -> Vec<String> {
+    let Some(home) = std::env::var_os("USERPROFILE") else {
+        return Vec::new();
+    };
+    suggest_developer_roots_in(Path::new(&home), roots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +610,7 @@ mod tests {
     fn cache_scan_limits_cargo_to_registry_and_skips_unrelated_data() {
         let base = tmp("profiles");
         let local = base.join("AppData/Local");
+        let roaming = base.join("AppData/Roaming");
         let cargo = base.join("custom-cargo");
         for leaf in [
             "bin/app",
@@ -543,7 +627,7 @@ mod tests {
         write_file(&local.join("npm-cache/_cacache/pkg"), b"1");
         write_file(&local.join("npm-cache/unrelated"), b"keep");
         let blocks = Blocklist::from_entries(&[&as_path(&cargo.join("registry/src"))]);
-        let items: Vec<_> = measure_caches(&base, &local, &cargo, &blocks)
+        let items: Vec<_> = measure_caches(&base, &local, &roaming, &cargo, &blocks)
             .into_iter()
             .flat_map(|r| r.artifacts)
             .collect();
@@ -826,6 +910,7 @@ mod tests {
         let base = tmp("extra-caches");
         let home = base.join("home");
         let local = base.join("local");
+        let roaming = base.join("roaming");
         let cargo = base.join("cargo");
         for (root, rel, bytes) in [
             (&local, "go-build/aa", 11u64),
@@ -844,7 +929,7 @@ mod tests {
         // Credenciais/config nunca entram na tabela.
         write_file(&home.join(".ollama/id_ed25519"), b"secret");
 
-        let reports = measure_caches(&home, &local, &cargo, &Blocklist::windows_default());
+        let reports = measure_caches(&home, &local, &roaming, &cargo, &Blocklist::windows_default());
         let items: Vec<DevArtifact> = reports.into_iter().flat_map(|r| r.artifacts).collect();
         let kind = |k: DevArtifactType| items.iter().find(|a| a.artifact_type == k).cloned();
         assert_eq!(kind(DevArtifactType::GoBuildCache).unwrap().size_bytes, 11);
@@ -920,5 +1005,83 @@ mod tests {
             }
         );
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn cache_locations_only_point_to_regenerable_caches() {
+        const FORBIDDEN: &[&str] = &[
+            "credentials",
+            "config.toml",
+            "id_ed25519",
+            "id_rsa",
+            "settings.json",
+            "user\\",
+            "\\bin",
+            "models",
+            "..",
+        ];
+        let mut ids = Vec::new();
+        let mut paths = Vec::new();
+        for entry in CACHE_LOCATIONS {
+            assert!(!ids.contains(&entry.id), "id duplicado: {}", entry.id);
+            ids.push(entry.id);
+            assert!(
+                entry.impact != CacheImpact::ManualOnly
+                    || matches!(
+                        entry.kind,
+                        DevArtifactType::HuggingFaceCache | DevArtifactType::OllamaModels
+                    ),
+                "{} só pode ser ManualOnly se for modelo de IA",
+                entry.id
+            );
+            assert!(
+                !entry.rel.contains("..") && !entry.rel.starts_with('\\'),
+                "caminho relativo inválido em {}",
+                entry.id
+            );
+            let lower = entry.rel.to_ascii_lowercase();
+            for part in FORBIDDEN {
+                assert!(
+                    !lower.contains(part),
+                    "segmento proibido '{part}' em {} ({})",
+                    entry.id,
+                    entry.rel
+                );
+            }
+            let key = format!("{:?}|{}", entry.base, lower);
+            assert!(
+                !paths.contains(&key),
+                "localização duplicada em {}: {}",
+                entry.id,
+                key
+            );
+            paths.push(key);
+        }
+        assert!(CACHE_LOCATIONS.len() >= 30, "tabela de caches global incompleta");
+    }
+
+    #[test]
+    fn project_root_suggestions_are_optional_and_exclude_existing_roots() {
+        let home = tmp("suggest-home");
+        fs::create_dir_all(home.join("Documents\\GitHub")).unwrap();
+        fs::create_dir_all(home.join("source")).unwrap();
+        fs::create_dir_all(home.join("repos")).unwrap();
+        let all = suggest_developer_roots_in(&home, &[]);
+        assert!(all.contains(&home.join("Documents\\GitHub").to_string_lossy().into_owned()));
+        assert!(all.contains(&home.join("source").to_string_lossy().into_owned()));
+        assert!(all.contains(&home.join("repos").to_string_lossy().into_owned()));
+        assert_eq!(
+            all,
+            suggest_developer_roots_in(&home, &["  ".to_string()]),
+            "raiz vazia não altera sugestões"
+        );
+        let remaining = suggest_developer_roots_in(
+            &home,
+            &[home.join("source").to_string_lossy().into_owned()],
+        );
+        assert!(!remaining.contains(&home.join("source").to_string_lossy().into_owned()));
+        assert!(!remaining.iter().any(|p| p.contains("source\\repos")));
+        assert!(remaining.contains(&home.join("repos").to_string_lossy().into_owned()));
+        fs::remove_dir_all(&home).ok();
     }
 }

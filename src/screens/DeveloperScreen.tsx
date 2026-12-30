@@ -1,4 +1,10 @@
-import { compactVhdx, isDemo, listVhdxDisks } from "../api";
+import {
+  compactVhdx,
+  enableVhdxSparse,
+  isDemo,
+  listVhdxDisks,
+  suggestDeveloperRoots,
+} from "../api";
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Screen } from "../components/Screen";
@@ -57,6 +63,18 @@ const toolNames: Record<DevArtifactType, string> = {
   playwrightBrowsers: "Playwright",
   puppeteerCache: "Puppeteer",
   unityLibrary: "Unity",
+  bunCache: "Bun",
+  denoCache: "Deno",
+  uvCache: "Python / uv",
+  poetryCache: "Python / Poetry",
+  vsCodeCachedData: "VS Code",
+  vcpkgCache: "C++ / vcpkg",
+  conanCache: "C++ / Conan",
+  cmakeCache: "C++ / CMake",
+  nodeGypCache: "Node.js / node-gyp",
+  dockerBuildxCache: "Docker / buildx",
+  androidBuildCache: "Android",
+  dockerBuildCache: "Docker",
 };
 const labels = DEVELOPER_MESSAGES.modeLabels;
 
@@ -150,6 +168,7 @@ function Analysis({ mode }: { mode: DevMode }) {
           </p>
         )}
       </div>
+      {projects && <RootSuggestions roots={roots} busy={busy} />}
       {projects && roots.length > 0 && (
         <ul className="dev-roots" aria-label={DEVELOPER_MESSAGES.rootsAriaLabel}>
           {roots.map((root) => (
@@ -245,9 +264,52 @@ function Analysis({ mode }: { mode: DevMode }) {
   );
 }
 
+// WP3: sugestões detetadas no perfil; nunca pré-selecionadas, só adicionadas
+// por clique explícito do utilizador.
+function RootSuggestions({ roots, busy }: { roots: string[]; busy: boolean }) {
+  const addRoots = useDeveloperAnalysis((s) => s.addRoots);
+  const [items, setItems] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    void suggestDeveloperRoots(roots).then((found) => {
+      if (active) setItems(found);
+    });
+    return () => {
+      active = false;
+    };
+  }, [roots]);
+  if (!items.length) return null;
+  return (
+    <section className="panel clean-card dev-card">
+      <header>
+        <h3>{DEVELOPER_MESSAGES.suggestionsTitle}</h3>
+      </header>
+      <p className="dim">{DEVELOPER_MESSAGES.suggestionsIntro}</p>
+      <ul className="dev-roots">
+        {items.map((path) => (
+          <li key={path}>
+            <span className="path">{path}</span>
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => addRoots([path])}
+            >
+              {DEVELOPER_MESSAGES.addSuggestionButton}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function collect(report: DeveloperScanReport) {
   if (report.docker)
-    return [...report.docker.danglingImages, ...report.docker.unusedVolumes];
+    return [
+      ...report.docker.danglingImages,
+      ...report.docker.buildCache,
+      ...report.docker.unusedVolumes,
+    ];
   const unique = new Map<string, DevArtifact>();
   for (const root of report.roots)
     for (const a of root.artifacts) unique.set(a.path.toLowerCase(), a);
@@ -347,6 +409,38 @@ function DockerCard({ docker }: { docker: DockerReport }) {
         </p>
       ) : (
         <>
+          {docker.summary && (
+            <>
+              <h4 className="dev-subtitle">
+                {DEVELOPER_MESSAGES.dockerSummaryTitle}
+              </h4>
+              <ul className="dev-roots">
+                {(
+                  [
+                    ["images", docker.summary.images],
+                    ["containers", docker.summary.containers],
+                    ["localVolumes", docker.summary.localVolumes],
+                    ["buildCache", docker.summary.buildCache],
+                  ] as const
+                ).map(([key, usage]) => (
+                  <li key={key}>
+                    <span className="path">
+                      {DEVELOPER_MESSAGES.dockerSummaryLabels[key]}
+                    </span>
+                    <span className="dim dev-size">
+                      {DEVELOPER_MESSAGES.dockerSummarySize}:{" "}
+                      {formatSize(usage.sizeBytes)}
+                    </span>
+                    <span className="dev-chip">
+                      {DEVELOPER_MESSAGES.dockerSummaryReclaimable}:{" "}
+                      {formatSize(usage.reclaimableBytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
           <h4 className="dev-subtitle">
             {DEVELOPER_MESSAGES.dockerImagesTitle}
           </h4>
@@ -358,6 +452,22 @@ function DockerCard({ docker }: { docker: DockerReport }) {
                 <ArtifactRow key={artifact.path} artifact={artifact} />
               ))}
             </ul>
+          )}
+
+          <h4 className="dev-subtitle">
+            {DEVELOPER_MESSAGES.dockerBuildCacheTitle}
+          </h4>
+          {docker.buildCache.length === 0 ? (
+            <p className="dim">{DEVELOPER_MESSAGES.dockerNone}</p>
+          ) : (
+            <>
+              <p className="dim">{DEVELOPER_MESSAGES.dockerBuildCacheNote}</p>
+              <ul className="dev-artifacts">
+                {docker.buildCache.map((artifact) => (
+                  <ArtifactRow key={artifact.path} artifact={artifact} />
+                ))}
+              </ul>
+            </>
           )}
 
           <h4 className="dev-subtitle">
@@ -462,7 +572,23 @@ function VhdxPanel() {
   const [error, setError] = useState("");
   const [confirmDisk, setConfirmDisk] = useState<VhdxDisk | null>(null);
   const [running, setRunning] = useState(false);
+  const [sparseBusy, setSparseBusy] = useState("");
+  const [sparseNotice, setSparseNotice] = useState("");
   const [result, setResult] = useState<CompactRunResult | null>(null);
+
+  async function runSparse(disk: VhdxDisk) {
+    setSparseBusy(disk.id);
+    setSparseNotice("");
+    try {
+      const ok = await enableVhdxSparse(disk);
+      setSparseNotice(ok ? VHDX_MESSAGES.sparseDone : VHDX_MESSAGES.sparseFailed);
+      if (ok) await refresh();
+    } catch {
+      setSparseNotice(VHDX_MESSAGES.sparseFailed);
+    } finally {
+      setSparseBusy("");
+    }
+  }
 
   async function refresh() {
     setLoading(true);
@@ -533,22 +659,44 @@ function VhdxPanel() {
             <strong>{formatSize(disks.reduce((s, d) => s + d.sizeBytes, 0))}</strong>
           </header>
           <p className="dim">{VHDX_MESSAGES.intro}</p>
+          <p className="fail">{VHDX_MESSAGES.shutdownWarning}</p>
+          {sparseNotice && (
+            <p role="status" className="dim">
+              {sparseNotice}
+            </p>
+          )}
           <ul className="vhdx-list">
             {disks.map((disk) => (
               <li className="vhdx-disk" key={disk.id}>
                 <HardDrive />
                 <div className="vhdx-info">
                   <strong>
-                    {disk.label}{" "}
+                    {disk.distroName || disk.label}{" "}
                     <span className="dev-chip neutral">
                       {VHDX_MESSAGES.kindLabels[disk.kind]}
                     </span>
+                    {disk.distroState && (
+                      <span className="dev-chip neutral">
+                        {VHDX_MESSAGES.stateLabels[
+                          disk.distroState.toLowerCase() as keyof typeof VHDX_MESSAGES.stateLabels
+                        ] ?? disk.distroState}
+                      </span>
+                    )}
                   </strong>
                   <span className="path">{disk.path}</span>
                 </div>
                 <span className="vhdx-size">
                   {VHDX_MESSAGES.sizeLabel(formatSize(disk.sizeBytes))}
                 </span>
+                {disk.kind === "wsl" && disk.sparseSupported && !!disk.distroName && (
+                  <button
+                    className="btn"
+                    disabled={loading || running || !!sparseBusy}
+                    onClick={() => void runSparse(disk)}
+                  >
+                    {VHDX_MESSAGES.sparseButton}
+                  </button>
+                )}
                 <button
                   className="btn"
                   disabled={loading || running}
@@ -576,6 +724,15 @@ function VhdxPanel() {
                 formatSize(result.savedBytes),
               )
             : VHDX_MESSAGES.statusLabels[result.status]}
+          {!!result.steps.length && (
+            <ul className="path">
+              {result.steps.map((step, index) => (
+                <li key={index}>
+                  {VHDX_MESSAGES.stepLabels[step.step]}: {step.ok ? "OK" : "—"}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
       {confirmDisk && (

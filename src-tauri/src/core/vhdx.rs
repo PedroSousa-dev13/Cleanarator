@@ -24,6 +24,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+    RegQueryValueExW,
+};
 
 pub const COMPACT_VERSION: u32 = 1;
 pub const COMPACT_ARG: &str = "--compact-vhdx";
@@ -47,6 +51,15 @@ pub struct VhdxDisk {
     pub path: String,
     pub size_bytes: u64,
     pub kind: VhdxKind,
+    /// WP4: nome real da distro WSL (via registo `Lxss`), quando conhecido.
+    #[serde(default)]
+    pub distro_name: Option<String>,
+    /// WP4: estado reportado por `wsl -l -q` (Running / Stopped).
+    #[serde(default)]
+    pub distro_state: Option<String>,
+    /// WP4: `wsl --manage <distro> --set-sparse true` disponível (WSL 2.4+).
+    #[serde(default)]
+    pub sparse_supported: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,9 +72,13 @@ pub enum CompactStrategy {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum CompactStep {
+    /// `wsl -d <distro> -- fstrim -a` antes de desligar (liberta blocos no ext4).
+    WslFstrim,
     WslShutdown,
     DiskpartCompact,
     OptimizeVhd,
+    /// `wsl --manage <distro> --set-sparse true` (WSL 2.4+, sem UAC).
+    WslSetSparse,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -170,6 +187,9 @@ pub fn discover_vhdx_in(local_appdata: &Path) -> Vec<VhdxDisk> {
                         path,
                         size_bytes: meta.len(),
                         kind: VhdxKind::Wsl,
+                        distro_name: None,
+                        distro_state: None,
+                        sparse_supported: false,
                     });
                 }
             }
@@ -191,8 +211,11 @@ pub fn discover_vhdx_in(local_appdata: &Path) -> Vec<VhdxDisk> {
                     label: "Docker Desktop".into(),
                     path,
                     size_bytes: meta.len(),
-                    kind: VhdxKind::DockerDesktop,
-                });
+                        kind: VhdxKind::DockerDesktop,
+                        distro_name: None,
+                        distro_state: None,
+                        sparse_supported: false,
+                    });
             }
         }
     }
@@ -205,11 +228,247 @@ pub fn discover_vhdx_in(local_appdata: &Path) -> Vec<VhdxDisk> {
     disks
 }
 
+/// WP4: descoberta fiável de distribuições WSL pelo registo do utilizador
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\<GUID>`), que também
+/// encontra distros instaladas fora de `%LOCALAPPDATA%\Packages`.
+#[derive(Clone, Debug)]
+pub struct LxssEntry {
+    pub distro_name: Option<String>,
+    pub base_path: String,
+    pub state: Option<u32>,
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn reg_string(key: windows_sys::Win32::System::Registry::HKEY, name: &str) -> Option<String> {
+    let name = wide(name);
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    // SAFETY: `name` é null-terminated; `kind`/`size` vivem até ao regresso.
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if result != 0 || size == 0 || size > 64 * 1024 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size as usize];
+    // SAFETY: `buffer` tem `size` bytes e é mutável apenas nesta chamada.
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if result != 0 || kind != REG_SZ {
+        return None;
+    }
+    let units: Vec<u16> = buffer
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn reg_dword(key: windows_sys::Win32::System::Registry::HKEY, name: &str) -> Option<u32> {
+    let name = wide(name);
+    let mut kind = 0u32;
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `value`/`size` são válidos para um REG_DWORD.
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            (&mut value as *mut u32).cast::<u8>(),
+            &mut size,
+        )
+    };
+    (result == 0 && kind == REG_DWORD).then_some(value)
+}
+
+pub fn read_lxss_entries() -> Vec<LxssEntry> {
+    let root_key = wide(r"Software\Microsoft\Windows\CurrentVersion\Lxss");
+    let mut root: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
+    // SAFETY: `root_key` é null-terminated; `root` é preenchido em caso de sucesso.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, root_key.as_ptr(), 0, KEY_READ, &mut root) } != 0 {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` tem 256 u16 e `len` é atualizado pelo sistema.
+        let result = unsafe {
+            RegEnumKeyExW(
+                root,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if result != 0 {
+            break;
+        }
+        index += 1;
+        let subkey_name = String::from_utf16_lossy(&name[..len as usize]);
+        let subkey_wide = wide(&subkey_name);
+        let mut subkey: windows_sys::Win32::System::Registry::HKEY = std::ptr::null_mut();
+        // SAFETY: `subkey_wide` é null-terminated.
+        if unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_READ, &mut subkey) } != 0 {
+            continue;
+        }
+        if let Some(base_path) = reg_string(subkey, "BasePath") {
+            entries.push(LxssEntry {
+                distro_name: reg_string(subkey, "DistributionName"),
+                base_path,
+                state: reg_dword(subkey, "State"),
+            });
+        }
+        // SAFETY: `subkey` foi aberto com sucesso acima.
+        unsafe { RegCloseKey(subkey) };
+    }
+    // SAFETY: `root` foi aberto com sucesso acima.
+    unsafe { RegCloseKey(root) };
+    entries
+}
+
+/// Interpreta a saída de `wsl -l -v` (NAME / STATE / VERSION) ou `-l -q`.
+pub fn parse_wsl_list(stdout: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim().trim_start_matches('*').trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("NAME")
+            || trimmed.to_ascii_lowercase().contains("windows subsystem")
+            || trimmed.to_ascii_lowercase().contains("press any key")
+        {
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let Some(name) = cols.next() else { continue };
+        if let Some(state) = cols.next() {
+            if matches!(
+                state.to_ascii_lowercase().as_str(),
+                "running" | "stopped" | "installing" | "uninstalling" | "converting"
+            ) {
+                map.insert(name.to_string(), state.to_string());
+                continue;
+            }
+        }
+        map.insert(name.to_string(), "Stopped".to_string());
+    }
+    map
+}
+
+fn wsl_states_and_sparse() -> (
+    std::collections::HashMap<String, String>,
+    bool,
+) {
+    let mut runner = SystemRunner;
+    let list = runner.capture("wsl.exe", &["-l".into(), "-v".into()], 30);
+    let states = parse_wsl_list(&list);
+    let version = runner.capture("wsl.exe", &["--version".into()], 30);
+    (states, wsl_version_supports_sparse(&version))
+}
+
+fn normalize_dir(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let trimmed = raw.trim_end_matches('\\');
+    format!("{trimmed}\\").to_ascii_lowercase()
+}
+
+fn enrich_with_lxss(
+    disks: Vec<VhdxDisk>,
+    entries: &[LxssEntry],
+    states: &std::collections::HashMap<String, String>,
+    sparse_supported: bool,
+) -> Vec<VhdxDisk> {
+    let mut out = disks;
+    for entry in entries {
+        let candidate = Path::new(&entry.base_path).join("ext4.vhdx");
+        let Ok(meta) = plain_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let path = candidate.to_string_lossy().into_owned();
+        let parent = normalize_dir(Path::new(&entry.base_path));
+        let distro_name = entry.distro_name.clone().filter(|name| is_safe_distro_name(name));
+        let distro_state = distro_name
+            .as_deref()
+            .and_then(|name| states.get(name).cloned())
+            .or_else(|| {
+                entry.state.map(|code| {
+                    if code == 2 {
+                        "Running".to_string()
+                    } else {
+                        "Stopped".to_string()
+                    }
+                })
+            });
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|disk| normalize_dir(Path::new(&disk.path).parent().unwrap_or(Path::new(""))) == parent)
+        {
+            if let Some(name) = distro_name.clone() {
+                existing.label = name;
+            }
+            existing.distro_name = distro_name;
+            existing.distro_state = distro_state;
+            existing.sparse_supported = sparse_supported;
+        } else {
+            out.push(VhdxDisk {
+                id: disk_id(&path),
+                label: distro_name.clone().unwrap_or_else(|| "WSL".into()),
+                path,
+                size_bytes: meta.len(),
+                kind: VhdxKind::Wsl,
+                distro_name,
+                distro_state,
+                sparse_supported,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    out.dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
+    out
+}
+
 pub fn discover_vhdx() -> Vec<VhdxDisk> {
-    match std::env::var_os("LOCALAPPDATA") {
+    let disks = match std::env::var_os("LOCALAPPDATA") {
         Some(local) => discover_vhdx_in(Path::new(&local)),
         None => Vec::new(),
-    }
+    };
+    let entries = read_lxss_entries();
+    let (states, sparse) = wsl_states_and_sparse();
+    enrich_with_lxss(disks, &entries, &states, sparse)
 }
 
 /// `Optimize-VHD` (módulo Hyper-V) existe neste sistema?
@@ -248,12 +507,25 @@ pub fn build_compact_plan(disk: &VhdxDisk, hyper_v_available: bool) -> CompactPl
     };
     let mut steps = Vec::new();
     if disk.kind == VhdxKind::Wsl {
+        let distro = disk
+            .distro_name
+            .as_deref()
+            .filter(|name| is_safe_distro_name(name));
+        if distro.is_some() {
+            steps.push(CompactStep::WslFstrim);
+        }
         steps.push(CompactStep::WslShutdown);
     }
     steps.push(match strategy {
         CompactStrategy::Diskpart => CompactStep::DiskpartCompact,
         CompactStrategy::OptimizeVhd => CompactStep::OptimizeVhd,
     });
+    if disk.kind == VhdxKind::Wsl
+        && disk.sparse_supported
+        && disk.distro_name.as_deref().is_some_and(is_safe_distro_name)
+    {
+        steps.push(CompactStep::WslSetSparse);
+    }
     CompactPlan {
         disk_id: disk.id.clone(),
         path: disk.path.clone(),
@@ -261,6 +533,30 @@ pub fn build_compact_plan(disk: &VhdxDisk, hyper_v_available: bool) -> CompactPl
         requires_admin: true,
         steps,
     }
+}
+
+/// WP4: ativa o ficheiro esparso de uma distro sem UAC (`wsl --manage
+/// <distro> --set-sparse true`, WSL 2.4+). Nunca apaga nem modifica o .vhdx.
+pub fn enable_sparse_for(
+    disk: &VhdxDisk,
+    runner: &mut dyn CompactRunner,
+) -> (bool, Option<i32>) {
+    if disk.kind != VhdxKind::Wsl || !disk.sparse_supported {
+        return (false, None);
+    }
+    let Some(name) = disk.distro_name.as_deref().filter(|n| is_safe_distro_name(n)) else {
+        return (false, None);
+    };
+    runner.run(
+        "wsl.exe",
+        &[
+            "--manage".to_string(),
+            name.to_string(),
+            "--set-sparse".to_string(),
+            "true".to_string(),
+        ],
+        120,
+    )
 }
 
 /// Script do `diskpart`: apenas anexa em leitura, compacta e destaca.
@@ -313,20 +609,45 @@ pub fn validate_job(job: &CompactJob) -> bool {
     if !job.plan.requires_admin || job.plan.steps.is_empty() {
         return false;
     }
-    let last = *job.plan.steps.last().unwrap();
-    let expected_last = match job.plan.strategy {
+    let steps = &job.plan.steps;
+    let distro_ok = job
+        .disk
+        .distro_name
+        .as_deref()
+        .is_some_and(is_safe_distro_name);
+    let mut index = 0usize;
+    if job.disk.kind == VhdxKind::Wsl {
+        if steps.get(index) == Some(&CompactStep::WslFstrim) {
+            if !distro_ok {
+                return false;
+            }
+            index += 1;
+        }
+        if steps.get(index) != Some(&CompactStep::WslShutdown) {
+            return false;
+        }
+        index += 1;
+    } else if steps.contains(&CompactStep::WslShutdown)
+        || steps.contains(&CompactStep::WslFstrim)
+        || steps.contains(&CompactStep::WslSetSparse)
+    {
+        return false;
+    }
+    let compact_step = match job.plan.strategy {
         CompactStrategy::Diskpart => CompactStep::DiskpartCompact,
         CompactStrategy::OptimizeVhd => CompactStep::OptimizeVhd,
     };
-    if last != expected_last {
+    if steps.get(index) != Some(&compact_step) {
         return false;
     }
-    job.plan
-        .steps
-        .iter()
-        .take(job.plan.steps.len() - 1)
-        .all(|step| *step == CompactStep::WslShutdown)
-        && !(job.plan.steps.contains(&CompactStep::WslShutdown) && job.disk.kind != VhdxKind::Wsl)
+    index += 1;
+    if steps.get(index) == Some(&CompactStep::WslSetSparse) {
+        if job.disk.kind != VhdxKind::Wsl || !job.disk.sparse_supported || !distro_ok {
+            return false;
+        }
+        index += 1;
+    }
+    index == steps.len()
 }
 
 // ---------- Worker (processo elevado) ----------
@@ -336,6 +657,58 @@ pub trait CompactRunner {
     fn run(&mut self, program: &str, args: &[String], timeout_secs: u64) -> (bool, Option<i32>);
     fn file_size(&self, path: &Path) -> u64;
     fn write_script(&mut self, dir: &Path, content: &str) -> io::Result<PathBuf>;
+    /// Captura stdout para consultas (`wsl -l -q`, `wsl --version`). Os runners
+    /// de teste podem usar a implementação por omissão (sem stdout).
+    fn capture(&mut self, _program: &str, _args: &[String], _timeout_secs: u64) -> String {
+        String::new()
+    }
+}
+
+/// `wsl.exe` escreve UTF-16LE no Windows; aceita também UTF-8.
+pub fn decode_wsl_output(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    // UTF-16LE de texto ASCII/CJK tem NUL em metade das posições (as ímpares
+    // para caracteres BMP); exigir essa assinatura evita misinterpretar UTF-8.
+    if bytes.len() >= 4 && bytes.len() % 2 == 0 {
+        let odd_bytes = bytes.len() / 2;
+        let zeros = bytes[1..].iter().step_by(2).filter(|&&b| b == 0).count();
+        if zeros * 2 >= odd_bytes {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            return String::from_utf16_lossy(&units);
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// WSL 2.4+ suporta `wsl --manage <distro> --set-sparse true`.
+pub fn wsl_version_supports_sparse(version_text: &str) -> bool {
+    let mut numbers = version_text.split_whitespace().filter_map(|word| {
+        let digits: String = word.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let mut parts = digits.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next()?.parse::<u32>().ok()?;
+        Some((major, minor))
+    });
+    numbers.any(|(major, minor)| major > 2 || (major == 2 && minor >= 4))
+}
+
+/// Nome de distro seguro para passar a `wsl.exe --manage` / `-d`.
+pub fn is_safe_distro_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
 }
 
 pub struct SystemRunner;
@@ -379,6 +752,36 @@ impl CompactRunner for SystemRunner {
         write_atomic(&file, content.as_bytes())?;
         Ok(file)
     }
+
+    fn capture(&mut self, program: &str, args: &[String], timeout_secs: u64) -> String {
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(_) => return String::new(),
+        };
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if started.elapsed().as_secs() >= timeout_secs {
+                        return String::new();
+                    }
+                    thread::sleep(POLL);
+                }
+                Err(_) => return String::new(),
+            }
+        }
+        match child.wait_with_output() {
+            Ok(output) => decode_wsl_output(&output.stdout),
+            Err(_) => String::new(),
+        }
+    }
 }
 
 pub fn execute_compact_job_with(
@@ -394,8 +797,35 @@ pub fn execute_compact_job_with(
     let mut steps = Vec::new();
     for step in &job.plan.steps {
         let (ok, exit_code) = match step {
+            CompactStep::WslFstrim => {
+                let distro = job.disk.distro_name.as_deref().unwrap_or_default();
+                runner.run(
+                    "wsl.exe",
+                    &[
+                        "-d".to_string(),
+                        distro.to_string(),
+                        "--".to_string(),
+                        "fstrim".to_string(),
+                        "-a".to_string(),
+                    ],
+                    300,
+                )
+            }
             CompactStep::WslShutdown => {
                 runner.run("wsl.exe", &["--shutdown".to_string()], 120)
+            }
+            CompactStep::WslSetSparse => {
+                let distro = job.disk.distro_name.as_deref().unwrap_or_default();
+                runner.run(
+                    "wsl.exe",
+                    &[
+                        "--manage".to_string(),
+                        distro.to_string(),
+                        "--set-sparse".to_string(),
+                        "true".to_string(),
+                    ],
+                    300,
+                )
             }
             CompactStep::DiskpartCompact => {
                 let script = diskpart_script(&job.disk.path);
@@ -426,7 +856,17 @@ pub fn execute_compact_job_with(
         });
     }
     let after_bytes = runner.file_size(path);
-    let all_ok = steps.iter().all(|step| step.ok);
+    // `fstrim` e `--set-sparse` são melhor-esforço: se a distro não suportar,
+    // a compactação (o passo essencial) continua a valer.
+    let all_ok = steps
+        .iter()
+        .filter(|step| {
+            !matches!(
+                step.step,
+                CompactStep::WslFstrim | CompactStep::WslSetSparse
+            )
+        })
+        .all(|step| step.ok);
     Ok(CompactJobResult {
         id: job.id.clone(),
         status: if all_ok {
@@ -677,6 +1117,9 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             size_bytes: size,
             kind,
+            distro_name: None,
+            distro_state: None,
+            sparse_supported: false,
         }
     }
 
@@ -969,6 +1412,9 @@ mod tests {
             path: r"C:\nao\e\vhdx.txt".into(),
             size_bytes: 1,
             kind: VhdxKind::Wsl,
+            distro_name: None,
+            distro_state: None,
+            sparse_supported: false,
         };
         struct CountLauncher(std::sync::atomic::AtomicUsize);
         impl CompactLauncher for CountLauncher {
@@ -1010,5 +1456,87 @@ mod tests {
             ]),
             Some(1)
         );
+    }
+
+    #[test]
+    fn parses_wsl_list_version_and_utf16_output() {
+        let list = parse_wsl_list(
+            "  NAME            STATE           VERSION\r\n* Ubuntu-22.04    Running         2\r\n  Debian          Stopped         2\r\n",
+        );
+        assert_eq!(list.get("Ubuntu-22.04").map(String::as_str), Some("Running"));
+        assert_eq!(list.get("Debian").map(String::as_str), Some("Stopped"));
+        let quiet = parse_wsl_list("Ubuntu-22.04\nDebian\n");
+        assert_eq!(quiet.len(), 2);
+        assert!(quiet.values().all(|state| state == "Stopped"));
+
+        assert!(wsl_version_supports_sparse("WSL version: 2.5.7.0"));
+        assert!(wsl_version_supports_sparse("2.4.0.0"));
+        assert!(!wsl_version_supports_sparse("WSL version: 2.3.26.0"));
+        assert!(!wsl_version_supports_sparse(""));
+        assert!(is_safe_distro_name("Ubuntu-22.04"));
+        assert!(!is_safe_distro_name("--shutdown"));
+        assert!(!is_safe_distro_name("Ubuntu\" && calc"));
+
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "Ubuntu-22.04\r\n".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_wsl_output(&utf16), "Ubuntu-22.04\r\n");
+        assert_eq!(decode_wsl_output(b"Ubuntu-22.04\n"), "Ubuntu-22.04\n");
+    }
+
+    #[test]
+    fn lxss_enrichment_and_sparse_plan_stay_within_safe_steps() {
+        let local = tmp("lxss");
+        let base = local.join(r"Packages\UbuntuPkg\LocalState");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("ext4.vhdx"), vec![0u8; 64]).unwrap();
+        let disks = discover_vhdx_in(&local);
+        let entries = vec![LxssEntry {
+            distro_name: Some("Ubuntu-22.04".into()),
+            base_path: base.to_string_lossy().into_owned(),
+            state: Some(2),
+        }];
+        let mut states = std::collections::HashMap::new();
+        states.insert("Ubuntu-22.04".into(), "Running".into());
+        let enriched = enrich_with_lxss(disks, &entries, &states, true);
+        assert_eq!(enriched.len(), 1);
+        assert_eq!(enriched[0].label, "Ubuntu-22.04");
+        assert_eq!(enriched[0].distro_state.as_deref(), Some("Running"));
+        assert!(enriched[0].sparse_supported);
+
+        let plan = build_compact_plan(&enriched[0], false);
+        assert_eq!(
+            plan.steps,
+            vec![
+                CompactStep::WslFstrim,
+                CompactStep::WslShutdown,
+                CompactStep::DiskpartCompact,
+                CompactStep::WslSetSparse,
+            ]
+        );
+        let job = new_compact_job(enriched[0].clone(), false);
+        assert!(validate_job(&job));
+
+        struct SparseRunner(Vec<String>);
+        impl CompactRunner for SparseRunner {
+            fn run(&mut self, program: &str, args: &[String], _: u64) -> (bool, Option<i32>) {
+                self.0.push(format!("{program} {}", args.join(" ")));
+                (true, Some(0))
+            }
+            fn file_size(&self, _: &Path) -> u64 {
+                0
+            }
+            fn write_script(&mut self, _: &Path, _: &str) -> io::Result<PathBuf> {
+                Ok(PathBuf::new())
+            }
+        }
+        let mut runner = SparseRunner(Vec::new());
+        assert!(enable_sparse_for(&enriched[0], &mut runner).0);
+        assert_eq!(
+            runner.0,
+            vec!["wsl.exe --manage Ubuntu-22.04 --set-sparse true"]
+        );
+        fs::remove_dir_all(&local).ok();
     }
 }

@@ -8,6 +8,7 @@
 import { create } from "zustand";
 import {
   analyzeSystemClean,
+  deleteDockerBuildCache,
   deleteDockerImages,
   deleteItems,
   deleteRegistryResiduals,
@@ -248,11 +249,17 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
         : targets.filter((item) => !item.requiresAdmin);
 
     const filesystem = localItems.filter(
-      (item) => !item.registryTarget && item.removal?.code !== "dockerImage",
+      (item) =>
+        !item.registryTarget &&
+        item.removal?.code !== "dockerImage" &&
+        item.removal?.code !== "dockerBuildCache",
     );
     const registry = localItems.filter((item) => item.registryTarget);
     const dockerImages = localItems.filter(
       (item) => item.removal?.code === "dockerImage",
+    );
+    const dockerBuildCache = localItems.filter(
+      (item) => item.removal?.code === "dockerBuildCache",
     );
     const adminPaths = adminEligible
       .filter((item) => !item.registryTarget)
@@ -327,7 +334,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
           };
         }
       }
-      const [filesystemResults, registryResults, dockerResults, elevated] =
+      const [filesystemResults, registryResults, dockerResults, dockerBuildResults, elevated] =
         await Promise.all([
         execute(filesystem, (items) =>
           deleteItems(
@@ -347,9 +354,21 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
             mode,
           ),
         ),
+        execute(dockerBuildCache, (items) =>
+          deleteDockerBuildCache(
+            items.map((item) => item.path),
+            mode,
+          ),
+        ),
         executeElevated(),
       ]);
-      const results = [...filesystemResults, ...registryResults, ...dockerResults, ...elevated.results];
+      const results = [
+        ...filesystemResults,
+        ...registryResults,
+        ...dockerResults,
+        ...dockerBuildResults,
+        ...elevated.results,
+      ];
       const deletedCount = results.filter((r) => r.status === "deleted").length;
       useLastOperation
         .getState()

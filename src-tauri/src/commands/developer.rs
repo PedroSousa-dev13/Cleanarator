@@ -62,6 +62,16 @@ pub async fn analyze_developer_caches(
     .map_err(|e| e.to_string())
 }
 
+/// WP3: sugestões opcionais de pastas de projetos existentes. A UI nunca as
+/// adiciona automaticamente — só o clique explícito do utilizador chama
+/// `addRoots`.
+#[tauri::command]
+pub async fn suggest_developer_roots(roots: Vec<String>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || developer::suggest_developer_roots(&roots))
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn analyze_global_caches() -> Result<Vec<developer::DevRootReport>, ()> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -123,6 +133,26 @@ pub async fn compact_vhdx(disk: crate::core::vhdx::VhdxDisk) -> crate::core::vhd
     })
 }
 
+/// WP4: ativa `--set-sparse true` sem UAC (WSL 2.4+). O disco é revalidado
+/// contra a descoberta real; nunca apaga nem compacta o `.vhdx`.
+#[tauri::command]
+pub async fn enable_vhdx_sparse(disk: crate::core::vhdx::VhdxDisk) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let discovered = crate::core::vhdx::discover_vhdx();
+        match discovered
+            .into_iter()
+            .find(|candidate| candidate.path.eq_ignore_ascii_case(&disk.path))
+        {
+            Some(real) => {
+                crate::core::vhdx::enable_sparse_for(&real, &mut crate::core::vhdx::SystemRunner).0
+            }
+            None => false,
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tauri::command]
 pub async fn analyze_docker() -> Result<docker::DockerReport, ()> {
     tauri::async_runtime::spawn_blocking(|| docker::collect_docker(&mut docker::run_docker_cli))
@@ -143,6 +173,29 @@ pub async fn delete_docker_images(
         if mode != DeleteMode::Simulate && !results.is_empty() {
             crate::core::diagnostics::log_operation_best_effort(
                 "dockerCleanup",
+                mode,
+                &results,
+                None,
+            );
+        }
+        results
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// WP4: apaga entradas confirmadas do build cache por id (`docker buildx prune
+/// --filter id=`). Volumes e `docker system prune -a` nunca são invocados.
+#[tauri::command]
+pub async fn delete_docker_build_cache(
+    ids: Vec<String>,
+    mode: DeleteMode,
+) -> Result<Vec<DeleteItemResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let results = docker::delete_docker_build_cache(&mut docker::run_docker_cli, &ids, mode);
+        if mode != DeleteMode::Simulate && !results.is_empty() {
+            crate::core::diagnostics::log_operation_best_effort(
+                "dockerBuildCacheCleanup",
                 mode,
                 &results,
                 None,
