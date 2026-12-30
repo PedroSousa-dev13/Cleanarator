@@ -8,13 +8,23 @@ from urllib.request import Request, urlopen
 
 
 def main():
-    tag = os.environ['CI_COMMIT_TAG']
+    # LOCAL_RELEASE=true permite publicar os instaladores gerados localmente
+    # (GITLAB_TOKEN = PAT com scope `api`); na CI o fluxo é exatamente o anterior.
+    local = os.environ.get('LOCAL_RELEASE') == 'true'
     version = json.loads(Path('package.json').read_text())['version']
-    if (os.environ['CI_COMMIT_REF_PROTECTED'] != 'true' or tag != f'v{version}'
-            or not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag)):
-        raise ValueError('A publicação requer uma tag beta protegida.')
-    project = f"{os.environ['CI_API_V4_URL']}/projects/{os.environ['CI_PROJECT_ID']}"
-    headers = {'JOB-TOKEN': os.environ['CI_JOB_TOKEN']}
+    tag = f'v{version}' if local else os.environ['CI_COMMIT_TAG']
+    if local:
+        if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag):
+            raise ValueError('Versão local inválida.')
+        project = (f"{os.environ.get('GITLAB_URL', 'https://gitlab.com/api/v4')}"
+                   f"/projects/{os.environ.get('CI_PROJECT_ID', '90440262')}")
+        headers = {'PRIVATE-TOKEN': os.environ['GITLAB_TOKEN']}
+    else:
+        if (os.environ['CI_COMMIT_REF_PROTECTED'] != 'true' or tag != f'v{version}'
+                or not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag)):
+            raise ValueError('A publicação requer uma tag beta protegida.')
+        project = f"{os.environ['CI_API_V4_URL']}/projects/{os.environ['CI_PROJECT_ID']}"
+        headers = {'JOB-TOKEN': os.environ['CI_JOB_TOKEN']}
     folder = Path('installers')
     sums = folder / 'SHA256SUMS.txt'
     files = [folder / f'Cleanarator_{version}_x64-setup.exe',
