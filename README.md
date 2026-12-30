@@ -2,11 +2,11 @@
 
 O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco com limpeza direta. A interface está em português de Portugal.
 
-A versão 1.0.0 está em validação local. Consulta as versões já publicadas no [GitHub](https://github.com/PedroSousa-dev13/Cleanarator/releases) ou no [GitLab](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases).
+**[Descarregar 1.0.0 para Windows x64 (GitHub)](https://github.com/PedroSousa-dev13/Cleanarator/releases/tag/v1.0.0)** · [Todas as releases](https://github.com/PedroSousa-dev13/Cleanarator/releases) · [Espelho no GitLab](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
 
 ## Instalação no Windows x64
 
-Escolhe um dos instaladores da mesma versão que o ficheiro `SHA256SUMS.txt`.
+Na página da release `v1.0.0`, em **Assets**, escolhe **um** dos instaladores da mesma versão que o ficheiro `SHA256SUMS.txt`.
 
 - `Cleanarator_1.0.0_x64-setup.exe` (NSIS)
 - `Cleanarator_1.0.0_x64_pt-PT.msi` (MSI)
