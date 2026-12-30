@@ -11,6 +11,9 @@
 // - M4.3: agregação por tipo de ficheiro (vídeo, imagens, ISOs, arquivos,
 //   dumps de memória, áudio, documentos, código, executáveis, outros).
 
+mod index;
+pub(crate) use index::DiskIndex;
+
 use super::scan::{is_link, map_scan_error, plain_metadata, ItemKind, ScanError, ScannedItem};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -134,9 +137,15 @@ fn report_from_data(
     cache_misses: usize,
 ) -> DiskReport {
     let mut items = data.items;
-    items.sort_unstable_by_key(|item| Reverse(item.size_bytes));
     let omitted = items.len().saturating_sub(500);
-    items.truncate(500);
+    let order = |a: &ScannedItem, b: &ScannedItem| {
+        b.size_bytes.cmp(&a.size_bytes).then_with(|| a.path.cmp(&b.path))
+    };
+    if omitted != 0 {
+        items.select_nth_unstable_by(500, order);
+        items.truncate(500);
+    }
+    items.sort_unstable_by(order);
     // Marca protegidos (blocklist) e excluídos (definições) já no núcleo — a UI
     // não precisa de adivinhar e nunca deixa selecionar o que não pode ser limpo.
     let blocklist = crate::core::delete::blocklist::Blocklist::windows_default();
@@ -144,7 +153,7 @@ fn report_from_data(
     let exclusions = crate::core::settings::ExclusionList::from_settings(&current_settings);
     let mark = |item: &mut ScannedItem| {
         item.protected = blocklist.is_blocked(&item.path);
-        item.excluded = exclusions.is_excluded(&item.path);
+        item.excluded = exclusions.protects_path(&item.path);
     };
     for item in items.iter_mut() {
         mark(item);
@@ -255,21 +264,21 @@ struct EntryInfo {
     mtime_ms: u64,
 }
 
-fn list_dir(dir: &Path) -> (Vec<EntryInfo>, u64) {
+fn list_dir(dir: &Path, validate_dirs: bool, cancelled: &(dyn Fn() -> bool + Sync)) -> (Vec<EntryInfo>, u64) {
     let mut entries = Vec::new();
     let mut skipped = 0u64;
     match fs::read_dir(dir) {
         Ok(iter) => {
             for entry in iter {
+                if cancelled() { break; }
                 let Ok(entry) = entry else {
                     skipped += 1;
                     continue;
                 };
                 let path = entry.path();
-                // `DirEntry::metadata()` no Windows usa metadados em cache do
-                // FindNextFile (mtime de pastas pode vir desatualizado);
-                // `plain_metadata` faz um stat fresco e rejeita links.
-                let Ok(meta) = plain_metadata(&path) else {
+                // O Windows já devolve tamanho, data e reparse point na enumeração.
+                // Só as pastas usadas na assinatura da cache exigem mtime fresco.
+                let Ok(meta) = entry.metadata() else {
                     skipped += 1;
                     continue;
                 };
@@ -277,14 +286,22 @@ fn list_dir(dir: &Path) -> (Vec<EntryInfo>, u64) {
                     skipped += 1;
                     continue;
                 }
+                let meta = if validate_dirs && meta.is_dir() {
+                    match fs::symlink_metadata(&path) {
+                        Ok(fresh) if fresh.is_dir() && !is_link(&fresh) => fresh,
+                        _ => { skipped += 1; continue; }
+                    }
+                } else {
+                    meta
+                };
                 let Some(path_str) = path.to_str().map(str::to_owned) else {
                     skipped += 1;
                     continue;
                 };
                 entries.push(EntryInfo {
                     path,
+                    name: Path::new(&path_str).file_name().unwrap_or_default().to_string_lossy().into_owned(),
                     path_str,
-                    name: entry.file_name().to_string_lossy().into_owned(),
                     is_dir: meta.is_dir(),
                     size: if meta.is_dir() { 0 } else { meta.len() },
                     mtime_ms: meta.modified().ok().map(to_ms).unwrap_or(0),
@@ -306,6 +323,7 @@ fn push_largest(heap: &mut BinaryHeap<Reverse<(u64, String)>>, size: u64, path: 
 }
 
 struct FolderScanResult {
+    index: DiskIndex,
     top: CachedFolder,
     /// Resumos de pastas descendentes suficientemente grandes para
     /// compensar um drill-down direto (ver `CACHE_DESCENDANT_MIN_FILES`).
@@ -313,6 +331,8 @@ struct FolderScanResult {
 }
 
 struct ScanFrame {
+    direct_files: Vec<(String, u64)>,
+    own_skipped: u64,
     path_str: String,
     name: String,
     dir_mtime_ms: u64,
@@ -337,6 +357,7 @@ fn make_scan_frame(
     depth: usize,
 ) -> ScanFrame {
     let mut pending_dirs = Vec::new();
+    let mut direct_files = Vec::new();
     let mut total = 0u64;
     let mut files = 0u64;
     let mut largest = BinaryHeap::<Reverse<(u64, String)>>::new();
@@ -348,10 +369,13 @@ fn make_scan_frame(
             total += entry.size;
             files += 1;
             push_largest(&mut largest, entry.size, &entry.path_str);
-            add_file_type(&mut by_type, &entry.path_str, entry.size);
+            add_file_type(&mut by_type, &entry.name, entry.size);
+            direct_files.push((entry.name, entry.size));
         }
     }
     ScanFrame {
+        direct_files,
+        own_skipped: initial_skipped,
         path_str,
         name,
         dir_mtime_ms,
@@ -375,16 +399,19 @@ fn scan_folder_from_entries(
     top_entries: Vec<EntryInfo>,
     top_dir_mtime_ms: u64,
     top_signature: String,
+    top_skipped: u64,
+    persist: bool,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<FolderScanResult> {
     let mut descendants = Vec::new();
+    let mut index = DiskIndex::default();
     let top_frame = make_scan_frame(
         top_path.to_string(),
         String::new(),
         top_entries,
         top_dir_mtime_ms,
         top_signature,
-        0,
+        top_skipped,
         0,
     );
     let mut stack = vec![top_frame];
@@ -398,11 +425,11 @@ fn scan_folder_from_entries(
             .pending_dirs
             .pop();
         if let Some(child) = next_child {
-            let (entries, extra_skipped) = list_dir(&child.path);
+            let (entries, extra_skipped) = list_dir(&child.path, persist, cancelled);
             if cancelled() {
                 return None;
             }
-            let signature = entries_signature(&entries);
+            let signature = if persist { entries_signature(&entries) } else { String::new() };
             let depth = stack.len();
             let frame = make_scan_frame(
                 child.path_str,
@@ -423,8 +450,9 @@ fn scan_folder_from_entries(
             .into_iter()
             .map(|Reverse((size, path))| (size, path))
             .collect();
-        let mut children = frame.children;
-        children.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        let children = frame.children;
+        index.insert(PathBuf::from(&frame.path_str), frame.direct_files,
+            children.iter().map(|(name, _)| name.clone()).collect(), frame.own_skipped);
         let folder = CachedFolder {
             path: frame.path_str,
             dir_mtime_ms: frame.dir_mtime_ms,
@@ -436,13 +464,16 @@ fn scan_folder_from_entries(
             by_type: type_usage(&frame.by_type),
             children,
         };
+        index.remember(Path::new(&folder.path), folder.size_bytes, folder.file_count,
+            folder.skipped, &folder.largest, &folder.by_type);
         if frame.depth == 0 {
             return Some(FolderScanResult {
+                index,
                 top: folder,
                 descendants,
             });
         }
-        if folder.file_count >= CACHE_DESCENDANT_MIN_FILES {
+        if persist && folder.file_count >= CACHE_DESCENDANT_MIN_FILES {
             descendants.push(folder.clone());
         }
         let parent = stack.last_mut().expect("non-top frame has parent");
@@ -684,7 +715,8 @@ fn try_cached_drilldown(
     let Some(hit) = load_folder_cache(cache_dir, root) else {
         return Ok(None);
     };
-    let (entries, _skipped) = list_dir(root);
+    let (entries, skipped) = list_dir(root, true, cancelled);
+    if skipped > 0 { return Ok(None); }
     if cancelled() {
         return Err(ScanError::Cancelled);
     }
@@ -759,7 +791,7 @@ pub fn analyze_with_origin(
         return Err(ScanError::InvalidPath);
     }
     if is_volume_root(root) {
-        if let Some(data) = crate::core::mft::try_scan_volume(root, &cancelled)? {
+        if let Some((data, _)) = crate::core::mft::try_scan_volume(root, &cancelled)? {
             return Ok((report_from_data(data, ScanBackend::Mft, 0, 0), ScanOrigin::Primary));
         }
     }
@@ -777,8 +809,29 @@ pub fn analyze_with_origin(
         },
         None => None,
     };
-    let report = walk_report(root, &cancelled, cache_dir, cached)?;
+    let report = walk_report(root, &cancelled, cache_dir, cached, &mut DiskIndex::default())?;
     Ok((report, ScanOrigin::Primary))
+}
+
+/// Análise explícita da interface. É uma fotografia completa, incluindo
+/// alterações profundas que a assinatura de um único nível não deteta.
+/// A cache incremental v2 continua disponível para pedidos sem índice.
+pub(crate) fn analyze_indexed(
+    root: &Path,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<(DiskReport, DiskIndex), ScanError> {
+    if cancelled() { return Err(ScanError::Cancelled); }
+    if !root.is_absolute() || !plain_metadata(root).map_err(map_scan_error)?.is_dir() {
+        return Err(ScanError::InvalidPath);
+    }
+    if is_volume_root(root)
+        && let Some((data, index)) = crate::core::mft::try_scan_volume(root, &cancelled)?
+    {
+        return Ok((report_from_data(data, ScanBackend::Mft, 0, 0), index));
+    }
+    let mut index = DiskIndex::default();
+    let report = walk_report(root, &cancelled, None, None, &mut index)?;
+    Ok((report, index))
 }
 
 fn walk_report(
@@ -786,22 +839,28 @@ fn walk_report(
     cancelled: &(dyn Fn() -> bool + Sync),
     cache_dir: Option<&Path>,
     cached: Option<HashMap<String, CachedFolder>>,
+    index: &mut DiskIndex,
 ) -> Result<DiskReport, ScanError> {
     if cancelled() {
         return Err(ScanError::Cancelled);
     }
-    let root_entries = list_dir(root).0;
+    let persist = cache_dir.is_some();
+    let (root_entries, root_skipped) = list_dir(root, persist, cancelled);
+    if cancelled() { return Err(ScanError::Cancelled); }
+    let mut direct_files = Vec::new();
+    let mut direct_dirs = Vec::new();
 
     let mut items: Vec<ScannedItem> = Vec::new();
     let mut total_bytes = 0u64;
     let mut file_count = 0u64;
-    let mut skipped = 0u64;
+    let mut skipped = root_skipped;
     let mut largest = BinaryHeap::<Reverse<(u64, String)>>::new();
     let mut by_type: TypeMap = BTreeMap::new();
     let mut dir_tasks: Vec<EntryInfo> = Vec::new();
 
     for entry in root_entries {
         if entry.is_dir {
+            direct_dirs.push(entry.name.clone());
             dir_tasks.push(entry);
         } else {
             items.push(ScannedItem {
@@ -814,31 +873,34 @@ fn walk_report(
             total_bytes += entry.size;
             file_count += 1;
             push_largest(&mut largest, entry.size, &entry.path_str);
-            add_file_type(&mut by_type, &entry.path_str, entry.size);
+            add_file_type(&mut by_type, &entry.name, entry.size);
+            direct_files.push((entry.name, entry.size));
         }
     }
 
+    index.insert(root.to_owned(), direct_files, direct_dirs, root_skipped);
     let mut hits = 0usize;
     let mut misses = 0usize;
     let mut new_cache: HashMap<String, CachedFolder> = HashMap::new();
     let mut hit_prefixes: Vec<String> = Vec::new();
-    let mut scan_tasks: Vec<(String, Vec<EntryInfo>, u64, String)> = Vec::new();
+    let mut scan_tasks = Vec::new();
 
     for task in dir_tasks {
         if cancelled() {
             return Err(ScanError::Cancelled);
         }
-        let (entries, extra_skipped) = list_dir(&task.path);
-        skipped += extra_skipped;
-        let dir_mtime = plain_metadata(&task.path)
-            .ok()
-            .and_then(|meta| meta.modified().ok())
-            .map(to_ms)
-            .unwrap_or(0);
+        if !persist {
+            // Também as pastas de topo são enumeradas pelos workers.
+            misses += 1;
+            scan_tasks.push((task.path_str, None, task.mtime_ms, String::new()));
+            continue;
+        }
+        let (entries, extra_skipped) = list_dir(&task.path, true, cancelled);
+        let dir_mtime = task.mtime_ms;
         let signature = entries_signature(&entries);
         let key = normalize_cache_key(&task.path_str);
         if let Some(hit) = cached.as_ref().and_then(|folders| folders.get(&key)) {
-            if hit.dir_mtime_ms == dir_mtime && hit.signature == signature {
+            if extra_skipped == 0 && hit.dir_mtime_ms == dir_mtime && hit.signature == signature {
                 hits += 1;
                 items.push(ScannedItem {
                     path: task.path_str.clone(),
@@ -864,12 +926,11 @@ fn walk_report(
             }
         }
         misses += 1;
-        scan_tasks.push((task.path_str.clone(), entries, dir_mtime, signature));
+        scan_tasks.push((task.path_str, Some((entries, extra_skipped)), dir_mtime, signature));
     }
 
     if !scan_tasks.is_empty() {
-        let queue: Mutex<VecDeque<(String, Vec<EntryInfo>, u64, String)>> =
-            Mutex::new(scan_tasks.into_iter().collect());
+        let queue = Mutex::new(VecDeque::from(scan_tasks));
         let results: Mutex<Vec<(String, Option<FolderScanResult>)>> = Mutex::new(Vec::new());
         let aborted = std::sync::atomic::AtomicBool::new(false);
         let worker_count = std::thread::available_parallelism()
@@ -888,11 +949,14 @@ fn walk_report(
                         aborted.store(true, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
+                    let (entries, skipped) = entries.unwrap_or_else(|| list_dir(Path::new(&path_str), false, cancelled));
                     let scan = scan_folder_from_entries(
                         &path_str,
                         entries,
                         dir_mtime,
                         signature,
+                        skipped,
+                        persist,
                         cancelled,
                     );
                     if scan.is_none() {
@@ -919,6 +983,7 @@ fn walk_report(
                     ScanError::Io
                 });
             };
+            index.extend(scan.index);
             let folder = scan.top;
             let key = normalize_cache_key(&folder.path);
             items.push(ScannedItem {
@@ -939,7 +1004,7 @@ fn walk_report(
                 entry.0 += usage.bytes;
                 entry.1 += usage.file_count;
             }
-            new_cache.insert(key, folder);
+            if persist { new_cache.insert(key, folder); }
             for descendant in scan.descendants {
                 let key = normalize_cache_key(&descendant.path);
                 new_cache.insert(key, descendant);
@@ -981,6 +1046,11 @@ fn walk_report(
             excluded: false,
         })
         .collect();
+    let by_type = type_usage(&by_type);
+    if !persist {
+        let top = largest_items.iter().map(|item| (item.size_bytes, item.path.clone())).collect::<Vec<_>>();
+        index.remember(root, total_bytes, file_count, skipped, &top, &by_type);
+    }
     Ok(report_from_data(
         ScanData {
             items,
@@ -988,7 +1058,7 @@ fn walk_report(
             total_bytes,
             file_count,
             skipped,
-            by_type: type_usage(&by_type),
+            by_type,
         },
         ScanBackend::Walk,
         hits,
@@ -1222,6 +1292,40 @@ mod tests {
     }
 
     #[test]
+    fn index_survives_offline_navigation_and_only_drops_actual_removals() {
+        use crate::core::delete::{make_result, DeleteStatus};
+        let root = tmp("offline");
+        let nested = root.join(r"a\b\c\d");
+        fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("f.txt");
+        fs::write(&file, b"abc").unwrap();
+        fs::write(nested.join("keep.rs"), b"keep").unwrap();
+        let (initial, mut index) = analyze_indexed(&root, || false).unwrap();
+        assert_eq!(initial.total_bytes, 7);
+        // As consultas seguintes não podem depender da existência do original.
+        fs::remove_dir_all(&root).unwrap();
+        for folder in nested.ancestors().take(5) {
+            let report = index.open(folder).unwrap();
+            assert_eq!(report.backend, ScanBackend::Cached);
+            assert_eq!((report.file_count, report.total_bytes), (2, 7));
+            assert_eq!(report.largest.len(), 2);
+            assert_eq!(report.by_type, initial.by_type);
+        }
+        for status in [DeleteStatus::Simulated, DeleteStatus::InUse, DeleteStatus::Protected] {
+            index.apply_results(&[make_result(file.to_str().unwrap(), status, 0, 3, None, None)]);
+            assert_eq!(index.open(&nested).unwrap().total_bytes(), 7);
+        }
+        index.apply_results(&[make_result(file.to_str().unwrap(), DeleteStatus::Recycled, 0, 3, None, None)]);
+        assert_eq!(index.open(&root).unwrap().total_bytes(), 4);
+        assert_eq!(index.open(&nested).unwrap().items.len(), 1);
+        index.apply_results(&[make_result(root.join("a").to_str().unwrap(), DeleteStatus::Deleted, 4, 4, None, None)]);
+        assert!(index.open(&root).unwrap().items.is_empty());
+        assert!(matches!(index.open(&nested), Err(ScanError::NotFound)));
+        index.apply_results(&[make_result(root.to_str().unwrap(), DeleteStatus::NotFound, 0, 0, None, None)]);
+        assert!(matches!(index.open(&root), Err(ScanError::NotFound)));
+    }
+
+    #[test]
     fn volume_root_detection_and_fallback_for_non_volume_paths() {
         assert!(is_volume_root(Path::new(r"C:\")));
         assert!(!is_volume_root(Path::new(r"C:\Users")));
@@ -1233,6 +1337,24 @@ mod tests {
         assert_eq!(report.backend, ScanBackend::Walk);
         assert_eq!(report.total_bytes, 3);
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    #[ignore = "medição local de leitura em node_modules após npm ci"]
+    fn bench_dependency_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("node_modules");
+        let start = std::time::Instant::now();
+        let (report, index) = analyze_indexed(&root, || false).unwrap();
+        let scanned = start.elapsed();
+        let mut opened = 0;
+        for item in report.items().iter().filter(|item| item.kind == ItemKind::Directory).take(20) {
+            let child = index.open(Path::new(&item.path)).unwrap();
+            assert_eq!(child.total_bytes(), item.size_bytes);
+            opened += 1;
+        }
+        assert!(opened > 0);
+        let elapsed = start.elapsed() - scanned;
+        println!("BENCH dependencies files={} analysis={scanned:?} open{opened}={elapsed:?}", report.file_count());
     }
 
     #[test]
@@ -1277,6 +1399,20 @@ mod tests {
         }
         let lcache = tmp("bench-large-cache");
         std::thread::sleep(Duration::from_millis(150));
+        let top = large.join("top-00");
+        let nested = top.join("sub-00");
+        let started = Instant::now();
+        let (report, index) = analyze_indexed(&large, || false).unwrap();
+        let scanned = Instant::now();
+        let first = index.open(&top).unwrap();
+        let opened = Instant::now();
+        let second = index.open(&nested).unwrap();
+        let deep = Instant::now();
+        let back = index.open(&large).unwrap();
+        let end = Instant::now();
+        assert_eq!((report.total_bytes, first.total_bytes, second.total_bytes, back.total_bytes), (50000, 5000, 500, 50000));
+        println!("BENCH index50k cold={:?} | top5000={:?} | nested500={:?} | back={:?}", scanned-started, opened-scanned, deep-opened, end-deep);
+
         let l0 = Instant::now();
         let lcold = analyze_with(&large, || false, Some(&lcache)).unwrap();
         let l1 = Instant::now();
@@ -1290,11 +1426,9 @@ mod tests {
         );
 
         // Cenário 3: drill-down em pasta já varrida (5.000 ficheiros em 10 subpastas).
-        let top = large.join("top-00");
         let d0 = Instant::now();
         let drill = analyze_with(&top, || false, Some(&lcache)).unwrap();
         let d1 = Instant::now();
-        let nested = top.join("sub-00");
         let n0 = Instant::now();
         let ndrill = analyze_with(&nested, || false, Some(&lcache)).unwrap();
         let n1 = Instant::now();

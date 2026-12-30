@@ -91,8 +91,10 @@ function isExcludedDemo(path: string): boolean {
   const target = normKey(path);
   return demoSettings.exclusions.some((raw) => {
     const prefix = normKey(raw);
-    return prefix.length > 0 && target.length >= prefix.length &&
-      prefix.every((seg, i) => seg === target[i]);
+    return prefix.length > 0 && target.length > 0 && (
+      prefix.every((seg, i) => seg === target[i]) ||
+      target.every((seg, i) => seg === prefix[i])
+    );
   });
 }
 
@@ -314,6 +316,9 @@ export async function globalCaches(): Promise<DevRootReport[]> {
     ["cargoArchives", ".cargo\\registry\\cache", 1380, "redownload", false, 2],
     ["cargoSources", ".cargo\\registry\\src", 3410, "redownload", false, 2],
     ["npmCache", "AppData\\Local\\npm-cache\\_cacache", 1720, "redownload", false, 4],
+    ["npxCache", "AppData\\Local\\npm-cache\\_npx", 210, "redownload", true, 10],
+    ["electronCache", "AppData\\Local\\electron\\Cache", 310, "redownload", true, 15],
+    ["cypressCache", "AppData\\Local\\Cypress\\Cache", 430, "redownload", true, 20],
     ["pnpmStore", "AppData\\Local\\pnpm\\store", 812, "redownload", false, 9],
     ["pipCache", "AppData\\Local\\pip\\Cache", 560, "redownload", false, 15],
     ["gradleCache", ".gradle\\caches", 2230, "redownload", false, 21],
@@ -435,6 +440,8 @@ export async function suggestRoots(roots: string[]): Promise<string[]> {
   await wait();
   const candidates = [
     "C:\\Users\\Demo\\source",
+    "C:\\Users\\Demo\\AndroidStudioProjects",
+    "C:\\Users\\Demo\\Documents\\GitLab",
     "C:\\Users\\Demo\\Documents\\GitHub",
     "C:\\Users\\Demo\\repos",
     "C:\\Projetos",
@@ -454,6 +461,8 @@ export async function developer(roots: string[]): Promise<DeveloperScanReport> {
     string,
     { impact: CacheImpact; requiresClose: boolean; ageDays: number }
   > = {
+    dotnetObj: { impact: "safe", requiresClose: true, ageDays: 15 },
+    angularCache: { impact: "safe", requiresClose: true, ageDays: 4 },
     nextCache: { impact: "safe", requiresClose: false, ageDays: 3 },
     pythonBytecode: { impact: "safe", requiresClose: false, ageDays: 12 },
     nodeModules: { impact: "redownload", requiresClose: false, ageDays: 45 },
@@ -466,6 +475,14 @@ export async function developer(roots: string[]): Promise<DeveloperScanReport> {
       error: null,
       artifacts: (
         [
+          {
+            ...item(path + "\\service\\obj", 375),
+            artifactType: "dotnetObj",
+          },
+          {
+            ...item(path + "\\client\\.angular\\cache", 415),
+            artifactType: "angularCache",
+          },
           {
             ...item(path + "\\web\\.next\\cache", 865),
             artifactType: "nextCache",
@@ -521,7 +538,10 @@ export async function remove(
       // Simulação: devolve o que faria sem mutar o dataset nem o disco livre.
       return { path, freedBytes: 0, sizeBytes, status: "simulated" };
     }
-    if (mode === "recycle" && !path.toLowerCase().includes("$recycle.bin")) {
+    if (mode === "recycle" && /(^|[\\/])\$recycle\.bin([\\/]|$)/i.test(path)) {
+      return { path, freedBytes: 0, sizeBytes, status: "failed", reason: "requiresPermanent" as const };
+    }
+    if (mode === "recycle") {
       // Movido para a Reciclagem: sai da pasta de origem mas não liberta disco.
       removed.add(path);
       return { path, freedBytes: 0, sizeBytes, status: "recycled" };
@@ -534,7 +554,7 @@ export async function remove(
       freedBytes: sizeBytes,
       sizeBytes,
       status: "deleted",
-      reason: mode === "recycle" ? ("recycleBinItem" as const) : null,
+      reason: null,
     };
   });
 }
@@ -812,8 +832,8 @@ export async function compareDiskScans(
   };
 }
 
-export async function disk(path: string): Promise<DiskReport> {
-  await wait();
+export async function disk(path: string, browsing = false): Promise<DiskReport> {
+  if (!browsing) await wait();
   seedDemoScans();
   const folders = [
     "Users",
@@ -838,7 +858,7 @@ export async function disk(path: string): Promise<DiskReport> {
     ["2025.zip", "2024.zip"],
   ];
   const totals = [
-    146 * GB - freed,
+    146 * GB,
     84 * GB,
     48 * GB,
     27 * GB,
@@ -882,7 +902,11 @@ export async function disk(path: string): Promise<DiskReport> {
     });
   }
   const items = [...children.values()].sort((a, b) => b.sizeBytes - a.sizeBytes);
-  for (const entry of [...items, ...scoped]) sizes.set(entry.path, entry.sizeBytes);
+  for (const entry of [...items, ...scoped]) {
+    entry.protected = /^C:\\Windows(\\|$)/i.test(entry.path);
+    entry.excluded = isExcludedDemo(entry.path);
+    sizes.set(entry.path, entry.sizeBytes);
+  }
   const byTypeMap = new Map<FileTypeCategory, TypeUsage>();
   for (const file of scoped) {
     const category = demoTypeFor(file.path);
@@ -903,11 +927,12 @@ export async function disk(path: string): Promise<DiskReport> {
     fileCount: scoped.length,
     skipped: 0,
     omitted: 0,
-    backend: "walk",
-    cacheHits: 0,
-    cacheMisses: items.length,
+    backend: browsing ? "cached" : "walk",
+    cacheHits: browsing ? 1 : 0,
+    cacheMisses: browsing ? 0 : items.length,
     byType,
   };
+  if (browsing) return report;
   demoScans.push({
     id: `demo-scan-${++demoScanCounter}`,
     root: path,
@@ -1279,6 +1304,9 @@ export async function getScheduleInfo(): Promise<ScheduleInfo> {
 
 export async function saveSchedule(profile: ScheduleProfile): Promise<ScheduleSaveResult> {
   await wait();
+  if (profile.enabled && profile.deleteMode === "recycle" && profile.categories.includes("recycleBin")) {
+    return { profile: { ...demoSchedule }, taskRegistered: demoSchedule.enabled, error: "invalidProfile", detail: null };
+  }
   demoSchedule = { ...profile, categories: [...profile.categories] };
   return { profile: { ...demoSchedule }, taskRegistered: demoSchedule.enabled, error: null, detail: null };
 }
@@ -1292,6 +1320,7 @@ export async function removeSchedule(): Promise<ScheduleRemoveResult> {
 export async function runScheduleNow(): Promise<ScheduleRunResult> {
   await wait();
   const started = Date.now();
+  const recycled = demoSchedule.deleteMode === "recycle";
   const report: AutoCleanupReport = {
     version: 1,
     id: `demo-${started}`,
@@ -1301,11 +1330,11 @@ export async function runScheduleNow(): Promise<ScheduleRunResult> {
     deleteMode: demoSchedule.deleteMode,
     categories: [...demoSchedule.categories],
     itemCount: 2,
-    freedBytes: 128 * 1024 * 1024,
+    freedBytes: recycled ? 0 : 128 * 1024 * 1024,
     failedCount: 0,
     categoryErrors: [],
     results: [
-      { path: "C:\\Users\\Alex\\AppData\\Local\\Temp\\demo.tmp", status: "deleted", freedBytes: 128 * 1024 * 1024, sizeBytes: 128 * 1024 * 1024, reason: null, detail: null },
+      { path: "C:\\Users\\Alex\\AppData\\Local\\Temp\\demo.tmp", status: recycled ? "recycled" : "deleted", freedBytes: recycled ? 0 : 128 * 1024 * 1024, sizeBytes: 128 * 1024 * 1024, reason: null, detail: null },
       { path: "C:\\Users\\Alex\\AppData\\Local\\Temp\\keep", status: "protected", freedBytes: 0, sizeBytes: 1024, reason: "excludedByUser", detail: null },
     ],
   };

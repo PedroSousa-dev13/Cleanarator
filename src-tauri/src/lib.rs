@@ -39,6 +39,7 @@ pub fn run() {
             commands::scan::scan_items,
             commands::scan::disk_capacity,
             commands::scan::analyze_disk,
+            commands::scan::open_disk_folder,
             commands::scan::cancel_disk_scan,
             commands::scan::list_disk_scans,
             commands::scan::compare_disk_scans,

@@ -1,16 +1,19 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { isDemo, exportDiagnostics, getRestorePointStatus, getScheduleInfo, runScheduleNow, saveSchedule } from "../api";
+import { isDemo, exportDiagnostics, getRestorePointStatus, getScheduleInfo, runScheduleNow, sameSchedule, saveSchedule } from "../api";
 import type { RestorePointStatusReport, ScheduleCategory, ScheduleInfo, ScheduleProfile } from "../api";
 import { Screen } from "../components/Screen";
 import { useCurrentView } from "../state/useCurrentView";
 import { useSettings, DEFAULT_SCHEDULE } from "../state/settings";
 import { useWorkspace } from "../state/workspace";
 import { useLastOperation } from "../state/lastOperation";
+import { useDiskScan } from "../state/disk";
 import { useSystemCleanAnalysis } from "../state/cleanup";
 import {
   APP_MESSAGES,
   DIAGNOSTICS_MESSAGES,
+  DELETE_REASON_MESSAGES,
+  DELETE_STATUS_MESSAGES,
   REPORT_MESSAGES,
   SCHEDULE_MESSAGES,
   SETTINGS_MESSAGES,
@@ -99,12 +102,26 @@ export function SettingsScreen() {
     });
   }
 
+  const unsavedSchedule = !scheduleInfo || !sameSchedule(scheduleDraft, scheduleInfo.profile);
+  const invalidBinMode = scheduleDraft.deleteMode === "recycle" &&
+    scheduleDraft.categories.includes("recycleBin");
+
   async function handleSaveSchedule(event: FormEvent) {
     event.preventDefault();
+    if (scheduleBusy || (scheduleDraft.enabled && invalidBinMode)) return;
+    if (scheduleDraft.enabled && scheduleDraft.deleteMode === "permanent" &&
+        !window.confirm(SCHEDULE_MESSAGES.confirmPermanentSchedule)) return;
     setScheduleBusy("save");
     setScheduleMsg(null);
     try {
       const res = await saveSchedule(scheduleDraft);
+      if (res.error) {
+        setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.errorCodes[res.error] ?? SCHEDULE_MESSAGES.saveError });
+        const fresh = await getScheduleInfo().catch(() => null);
+        setScheduleInfo(fresh);
+        if (fresh) useSettings.setState((s) => ({ settings: { ...s.settings, schedule: fresh.profile } }));
+        return;
+      }
       setScheduleDraft(res.profile);
       setScheduleInfo((prev) => ({
         profile: res.profile,
@@ -113,15 +130,10 @@ export function SettingsScreen() {
         nextRunAtMs: prev?.nextRunAtMs ?? null,
         lastReport: prev?.lastReport ?? null,
       }));
-      if (res.error) {
-        setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.errorCodes[res.error] ?? SCHEDULE_MESSAGES.saveError });
-      } else {
-        // keep global settings store in sync so other saves don't overwrite schedule
-        useSettings.setState((s) => ({ settings: { ...s.settings, schedule: res.profile } }));
-        setScheduleMsg({ kind: "ok", text: res.profile.enabled ? SCHEDULE_MESSAGES.saved : SCHEDULE_MESSAGES.removed });
-        const fresh = await getScheduleInfo().catch(() => null);
-        if (fresh) { setScheduleInfo(fresh); setScheduleDraft(fresh.profile); useSettings.setState((s) => ({ settings: { ...s.settings, schedule: fresh.profile } })); }
-      }
+      useSettings.setState((s) => ({ settings: { ...s.settings, schedule: res.profile } }));
+      setScheduleMsg({ kind: "ok", text: res.profile.enabled ? SCHEDULE_MESSAGES.saved : SCHEDULE_MESSAGES.removed });
+      const fresh = await getScheduleInfo().catch(() => null);
+      if (fresh) { setScheduleInfo(fresh); setScheduleDraft(fresh.profile); useSettings.setState((s) => ({ settings: { ...s.settings, schedule: fresh.profile } })); }
     } catch {
       setScheduleMsg({ kind: "err", text: SCHEDULE_MESSAGES.saveError });
     } finally {
@@ -130,10 +142,12 @@ export function SettingsScreen() {
   }
 
   async function handleRunScheduleNow() {
+    if (scheduleBusy || unsavedSchedule || invalidBinMode) return;
+    if (scheduleDraft.deleteMode === "permanent" && !window.confirm(SCHEDULE_MESSAGES.confirmPermanentRun)) return;
     setScheduleBusy("run");
     setScheduleMsg(null);
     try {
-      const res = await runScheduleNow();
+      const res = await runScheduleNow(scheduleDraft);
       if (res.status === "completed") {
         setScheduleMsg({ kind: "ok", text: SCHEDULE_MESSAGES.runNowDone });
         const fresh = await getScheduleInfo().catch(() => null);
@@ -161,7 +175,10 @@ export function SettingsScreen() {
     const ok = await saveSettingsStore({ exclusions: nextList });
     if (ok) {
       // Atualiza imediatamente a análise cache para refletir itens excluídos.
-      void useSystemCleanAnalysis.getState().analyze();
+      const analysis = useSystemCleanAnalysis.getState();
+      if (analysis.status === "done") void analysis.analyze();
+      const disk = useDiskScan.getState();
+      if (disk.trail.length) void disk.browse(disk.trail);
     }
     return ok;
   }
@@ -490,12 +507,14 @@ export function SettingsScreen() {
               </select>
             </label>
             <p className="dim">{SCHEDULE_MESSAGES.modeHint}</p>
+            {invalidBinMode && <p role="alert" className="fail">{SCHEDULE_MESSAGES.binModeError}</p>}
+            {scheduleInfo && unsavedSchedule && <p className="dim">{SCHEDULE_MESSAGES.saveBeforeRun}</p>}
 
             <div className="actions">
-              <button type="submit" className="btn primary" disabled={scheduleBusy !== null}>
+              <button type="submit" className="btn primary" disabled={scheduleBusy !== null || (scheduleDraft.enabled && invalidBinMode)}>
                 {scheduleBusy === "save" ? SCHEDULE_MESSAGES.saving : SCHEDULE_MESSAGES.saveButton}
               </button>
-              <button type="button" className="btn" disabled={scheduleBusy !== null} onClick={() => void handleRunScheduleNow()}>
+              <button type="button" className="btn" disabled={scheduleBusy !== null || invalidBinMode || unsavedSchedule} onClick={() => void handleRunScheduleNow()}>
                 {scheduleBusy === "run" ? SCHEDULE_MESSAGES.runningNow : SCHEDULE_MESSAGES.runNowButton}
               </button>
             </div>
@@ -523,7 +542,7 @@ export function SettingsScreen() {
                   <p className="dim">{SCHEDULE_MESSAGES.reportAt(new Date(scheduleInfo.lastReport.finishedAtMs).toLocaleString("pt-PT"))}</p>
                   <p className="dim">{SCHEDULE_MESSAGES.reportPath(scheduleInfo.lastReport.reportPath)}</p>
                   <p className="dim">{SCHEDULE_MESSAGES.reportItems(scheduleInfo.lastReport.itemCount)}</p>
-                  <p className="dim">{SCHEDULE_MESSAGES.reportDeleted(scheduleInfo.lastReport.deletedCount)} ? {SCHEDULE_MESSAGES.reportRecycled(scheduleInfo.lastReport.recycledCount)} ? {SCHEDULE_MESSAGES.reportProtected(scheduleInfo.lastReport.protectedCount)}</p>
+                  <p className="dim">{SCHEDULE_MESSAGES.reportDeleted(scheduleInfo.lastReport.deletedCount)} · {SCHEDULE_MESSAGES.reportRecycled(scheduleInfo.lastReport.recycledCount)} · {SCHEDULE_MESSAGES.reportProtected(scheduleInfo.lastReport.protectedCount)}</p>
                   <p className="dim">{SCHEDULE_MESSAGES.reportFreed(formatBytes(scheduleInfo.lastReport.freedBytes))}</p>
                   <p className="dim">{SCHEDULE_MESSAGES.reportMoved(formatBytes(scheduleInfo.lastReport.movedBytes))}</p>
                   <p className={scheduleInfo.lastReport.failedCount > 0 ? "fail" : "dim"}>{SCHEDULE_MESSAGES.reportFailures(scheduleInfo.lastReport.failedCount)}</p>
@@ -532,7 +551,7 @@ export function SettingsScreen() {
                       <summary>{SCHEDULE_MESSAGES.failuresTitle}</summary>
                       <ul className="list">
                         {scheduleInfo.lastReport.failures.map((f) => (
-                          <li key={`${f.path}-${f.status}`}>{f.path} ? {f.status}{f.reason ? ` (${f.reason})` : ""}</li>
+                          <li key={`${f.path}-${f.status}`}>{f.path} — {f.reason ? DELETE_REASON_MESSAGES[f.reason] : DELETE_STATUS_MESSAGES[f.status]}</li>
                         ))}
                       </ul>
                     </details>

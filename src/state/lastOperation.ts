@@ -35,7 +35,7 @@ interface LastOperationState {
   history: LastOperation[];
   operation: LastOperation | null;
   select: (operation: LastOperation) => void;
-  record: (operation: LastOperation) => void;
+  record: (operation: LastOperation, simulated?: boolean) => void;
   applyFromSettings: (rememberHistory: boolean, history: LastOperation[]) => void;
 }
 
@@ -78,10 +78,10 @@ export const useLastOperation = create<LastOperationState>()((set, get) => ({
   },
   operation: (isDemo ? demoHistory : [])[0] ?? null,
   select: (operation) => set({ operation }),
-  record: (operation) => {
+  record: (operation, simulated = false) => {
     const nextHistory = [operation, ...get().history].slice(0, limit);
     set({ operation, history: nextHistory, storageError: false });
-    if (get().remember && !isDemo) {
+    if (get().remember && !isDemo && !simulated) {
       void useSettings
         .getState()
         .save({ history: nextHistory })

@@ -14,15 +14,15 @@ def main():
     version = json.loads(Path('package.json').read_text())['version']
     tag = f'v{version}' if local else os.environ['CI_COMMIT_TAG']
     if local:
-        if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag):
+        if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-beta\.\d+)?', tag):
             raise ValueError('Versão local inválida.')
         project = (f"{os.environ.get('GITLAB_URL', 'https://gitlab.com/api/v4')}"
                    f"/projects/{os.environ.get('CI_PROJECT_ID', '90440262')}")
         headers = {'PRIVATE-TOKEN': os.environ['GITLAB_TOKEN']}
     else:
         if (os.environ['CI_COMMIT_REF_PROTECTED'] != 'true' or tag != f'v{version}'
-                or not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag)):
-            raise ValueError('A publicação requer uma tag beta protegida.')
+                or not re.fullmatch(r'v\d+\.\d+\.\d+(?:-beta\.\d+)?', tag)):
+            raise ValueError('A publicação requer uma tag de versão protegida.')
         project = f"{os.environ['CI_API_V4_URL']}/projects/{os.environ['CI_PROJECT_ID']}"
         headers = {'JOB-TOKEN': os.environ['CI_JOB_TOKEN']}
     folder = Path('installers')
@@ -42,28 +42,14 @@ def main():
                 raise RuntimeError(f'Falha ao publicar {file.name}')
         links.append({'name': file.name, 'url': url, 'link_type': 'package'})
     description = (
-        'Beta do Cleanarator para Windows x64, compilada pela CI a partir de uma tag protegida.\n\n'
-        'Instala apenas um dos formatos: NSIS (`.exe`) ou MSI (`.msi`). Verifica o `SHA256SUMS.txt` anexo.\n\n'
-        'Os instaladores não estão assinados digitalmente; o Windows SmartScreen pode avisar. '
-        'Para suporte, anexa o diagnóstico exportado em Definições → Privacidade.\n\n'
-        'Destaques desta beta:\n'
-        '- Desinstalação com identidade, raízes extra, fotografia/comparação, limpeza forçada, instalação rastreada, lote e ícones.\n'
-        '- Modos de remoção: Reciclagem (predefinição), Simular (não escreve nada) e Permanente (confirmação extra), com elevação UAC por lote.\n'
-        '- Exclusões persistentes aplicadas no Rust e diagnóstico exportável em ZIP.\n'
-        '- Developer: compactação segura de discos virtuais WSL2/Docker Desktop (nunca os apaga) e tabela de caches extra com impacto e idade.\n'
-        '- Análise de disco mais rápida (paralela com cache incremental e backend MFT NTFS quando disponível), tipos de ficheiro, comparação de varrimentos e limpeza selecionada diretamente no mapa de disco.\n'
-        '- Limpeza por aplicação: pastas de cache conhecidas com risco/idade, aviso de executáveis em execução (só listagem) e remoção pelo diálogo confirmado.\n'
-        '- Limpeza agendada opcional no Programador de Tarefas do Windows (sem elevação, categorias seguras e relatório JSON).\n'
-        '- Ponto de restauro opcional antes de operações grandes e desinstalações em lote (num único UAC, com estado tipado quando a Proteção do Sistema está desativada).\n'
-        '- Remoção acelerada em lotes grandes: Reciclagem por lotes com um único `IFileOperation` e remoção Permanente em paralelo, mantendo todas as validações de segurança no Rust.\n'
-        '- A análise de disco continua em segundo plano quando mudas de página — só o botão Cancelar (ou uma nova análise) interrompe o varrimento.\n'
-        '- Correções de fiabilidade: cancelamento isolado por token (um «Cancelar» atrasado nunca aborta uma análise nova), erro tipado de cancelamento e correspondência exata de resultados mesmo com caminhos repetidos.\n'
-        '- Abrir pastas depois de uma análise de disco reutiliza a cache da raiz analisada (validação de 1 nível) sem voltar a percorrer a subárvore; drill-downs servidos pela cache não criam resumos novos em Comparar scans.\n'
-        '- Limpeza do sistema e caches/raízes do Developer medidas em paralelo com ordem preservada e número limitado de threads.\n'
-        '- Developer (WP3): mais caches predefinidas para um fluxo comum (bun, deno, uv, Poetry, VS Code CachedData/Cache, vcpkg, Conan, CMake, node-gyp, Docker buildx e Android build-cache) e painel de sugestões opcionais de raízes de projetos — nada é pré-selecionado.\n'
-        '- Docker (WP4): resumo em quatro blocos (Images, Containers, Local Volumes, Build Cache) com tamanho/recuperável via `docker system df -v` e limpeza de build cache confirmada por ID via `docker buildx du`; volumes continuam sem remoção automática e nunca se corre `docker system prune -a`.\n'
-        '- WSL (WP4): descoberta de distros via `HKCU\\...\\Lxss` + `wsl -l -v`, `fstrim -a` antes da compactação e opção `--set-sparse true` quando suportada; aviso explícito de que `wsl --shutdown` para todas as distros, e o `.vhdx` nunca é apagado.\n\n'
-        'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
+        f'Cleanarator {tag} para Windows x64.\n\n'
+        'Escolhe um dos instaladores, NSIS ou MSI, e verifica o SHA-256 no ficheiro anexo.\n\n'
+        '- O mapa de disco mantém a árvore em memória para navegar sem repetir a análise. '
+        'Usa **Atualizar análise** para incluir alterações externas.\n'
+        '- A limpeza indica os motivos das falhas por item. Esvaziar a Reciclagem requer '
+        'o modo Permanente e confirmação adicional.\n'
+        '- O Developer reconhece mais caches e artefactos de .NET, Gradle, Python e JavaScript.\n\n'
+        'Os instaladores não têm assinatura digital. Para rever uma seleção, começa por **Simular**.'
     )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',
                'description': description,

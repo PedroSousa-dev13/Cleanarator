@@ -8,7 +8,7 @@
 
 use crate::core::delete::blocklist::Blocklist;
 use crate::core::parallel::map_ordered;
-use crate::core::scan::{scan_directory, ItemKind, ScanError};
+use crate::core::scan::{scan_directory_counted, ItemKind, ScanError};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -241,11 +241,11 @@ pub fn category_requires_admin(id: CleanCategoryId) -> bool {
 fn absorb_location(report: &mut CategoryReport, location: &Path, blocklist: &Blocklist) {
     let category_admin = report.requires_admin;
     let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
-    match scan_directory(location) {
-        Ok(items) => {
+    match scan_directory_counted(location) {
+        Ok((items, files)) => {
+            report.file_count += files;
             report.locations.push(location.to_string_lossy().into_owned());
             for item in items {
-                report.file_count += count_files(Path::new(&item.path));
                 report.total_bytes += item.size_bytes;
                 let item_admin = category_admin
                     || system_root.as_deref().is_some_and(|root| {
@@ -268,26 +268,6 @@ fn absorb_location(report: &mut CategoryReport, location: &Path, blocklist: &Blo
             }
         }
     }
-}
-
-/// Conta ficheiros recursivamente, sem seguir links simbólicos.
-/// Entradas ilegíveis são ignoradas — a contagem nunca falha.
-fn count_files(path: &Path) -> u64 {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(_) => return 0,
-    };
-    if crate::core::scan::is_link(&meta) { return 0; }
-    if !meta.is_dir() {
-        return 1;
-    }
-    let mut count = 0;
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten() {
-            count += count_files(&entry.path());
-        }
-    }
-    count
 }
 
 fn map_io_error(err: &std::io::Error) -> ScanError {

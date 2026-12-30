@@ -1,3 +1,4 @@
+import { ItemPages } from "../components/ItemPages";
 import { useCurrentView } from "../state/useCurrentView";
 import { useMemo, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -107,29 +108,33 @@ export function ReportScreen() {
       </select>
       {details ? (
         <div className="panel table-wrap">
-          <table className="report">
-            <thead>
-              <tr>
-                <th>{REPORT_MESSAGES.detailsColumns.category}</th>
-                <th>{REPORT_MESSAGES.detailsColumns.item}</th>
-                <th>{REPORT_MESSAGES.detailsColumns.status}</th>
-                <th>{REPORT_MESSAGES.detailsColumns.freed}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {operation.items.map((item, i) => (
-                <tr key={i}>
-                  <td>{item.category}</td>
-                  <td className="path">{item.path}</td>
-                  <td>
-                    {DELETE_STATUS_MESSAGES[item.status]}{" "}
-                    {resultReasonText(item) ?? ""}
-                  </td>
-                  <td>{formatSize(item.freedBytes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ItemPages items={operation.items}>
+            {(rows) => (
+              <table className="report">
+                <thead>
+                  <tr>
+                    <th>{REPORT_MESSAGES.detailsColumns.category}</th>
+                    <th>{REPORT_MESSAGES.detailsColumns.item}</th>
+                    <th>{REPORT_MESSAGES.detailsColumns.status}</th>
+                    <th>{REPORT_MESSAGES.detailsColumns.freed}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((item, i) => (
+                    <tr key={i}>
+                      <td>{item.category}</td>
+                      <td className="path">{item.path}</td>
+                      <td>
+                        {DELETE_STATUS_MESSAGES[item.status]}{" "}
+                        {resultReasonText(item) ?? ""}
+                      </td>
+                      <td>{formatSize(item.freedBytes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </ItemPages>
         </div>
       ) : (
         <>
@@ -256,19 +261,23 @@ export function ReportScreen() {
                   : REPORT_MESSAGES.failuresNone}
               </p>
             ) : (
-              <ul>
-                {summary.failures.map((item) => (
-                  <li key={item.path}>
-                    <span className="path">{item.path}</span>
-                    <span className="dim">
-                      {" "}
-                      —{" "}
-                      {resultReasonText(item) ??
-                        DELETE_STATUS_MESSAGES[item.status]}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <ItemPages items={summary.failures}>
+                {(rows) => (
+                  <ul>
+                    {rows.map((item) => (
+                      <li key={item.path}>
+                        <span className="path">{item.path}</span>
+                        <span className="dim">
+                          {" "}
+                          —{" "}
+                          {resultReasonText(item) ??
+                            DELETE_STATUS_MESSAGES[item.status]}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </ItemPages>
             )}
           </section>
         </>

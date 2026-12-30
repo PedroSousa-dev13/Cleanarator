@@ -19,7 +19,7 @@ pub async fn analyze_system_clean() -> Result<Vec<CategoryReport>, String> {
             let exclusions = ExclusionList::from_settings(&current);
             for report in &mut reports {
                 for item in &mut report.items {
-                    item.excluded = exclusions.is_excluded(&item.path);
+                    item.excluded = exclusions.protects_path(&item.path);
                 }
             }
         }

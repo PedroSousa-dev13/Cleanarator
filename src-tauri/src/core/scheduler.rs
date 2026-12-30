@@ -224,10 +224,16 @@ fn weekday_arg(weekday: ScheduleWeekday) -> &'static str {
     }
 }
 
+fn incompatible_bin_mode(profile: &ScheduleProfile) -> bool {
+    profile.delete_mode == ScheduleDeleteMode::Recycle
+        && profile.categories.contains(&ScheduleCategory::RecycleBin)
+}
+
 /// argv de criação/atualização (`/F` substitui uma tarefa anterior — o
 /// mesmo comando cria e atualiza). Sem `/RU`/`/RP`/`/RL`: a tarefa corre como
 /// o utilizador atual, só quandoLoggedIn, com o token standard.
 pub fn build_create_args(profile: &ScheduleProfile, exe_path: &str) -> Option<Vec<String>> {
+    if incompatible_bin_mode(profile) { return None; }
     let tr = build_tr_value(exe_path)?;
     let (hour, minute) = parse_hh_mm(&profile.time)?;
     let time = format!("{hour:02}:{minute:02}");
@@ -986,7 +992,8 @@ pub fn run_schedule_now_with<L: AutoWorkerLauncher>(
 ) -> ScheduleRunResult {
     // Valida o perfil sem mutar as definições: hora inválida, perfil semanal
     // sem dia ou sem categorias → nada é lançado.
-    let invalid = parse_hh_mm(&profile.time).is_none()
+    let invalid = incompatible_bin_mode(profile)
+        || parse_hh_mm(&profile.time).is_none()
         || (profile.frequency == ScheduleFrequency::Weekly && profile.weekday.is_none())
         || profile.categories.is_empty();
     if invalid {
@@ -1040,8 +1047,12 @@ pub fn run_schedule_now_with<L: AutoWorkerLauncher>(
     }
 }
 
-pub fn run_schedule_now() -> ScheduleRunResult {
+pub fn run_schedule_now(expected: &ScheduleProfile) -> ScheduleRunResult {
     let disk = settings::load_current().settings;
+    // O worker usa o perfil guardado. Recusar se o ecrã apresentou outro modo ou categorias.
+    if &disk.schedule != expected {
+        return ScheduleRunResult { status: ScheduleRunStatus::InvalidProfile, report: None };
+    }
     run_schedule_now_with(&disk.schedule, &ScheduleRunOptions::default(), &SystemAutoLauncher)
 }
 
@@ -1106,6 +1117,14 @@ pub fn get_schedule_info() -> ScheduleInfo {
 pub fn save_schedule(profile: ScheduleProfile) -> ScheduleSaveResult {
     let clean = settings::sanitize_schedule(profile);
     let current = settings::load_current().settings;
+    if clean.enabled && incompatible_bin_mode(&clean) {
+        return ScheduleSaveResult {
+            profile: current.schedule,
+            task_registered: false,
+            error: Some(ScheduleErrorCode::InvalidProfile),
+            detail: None,
+        };
+    }
     if clean.enabled {
         let mut next = current;
         next.schedule = clean.clone();
@@ -1656,16 +1675,13 @@ mod tests {
         .unwrap();
         assert_eq!(report.item_count, 1);
         let result = &report.results[0];
-        // Reciclagem real ou fallback explícito tipado — nunca silencioso.
-        assert!(
-            matches!(
-                result.status,
-                DeleteStatus::Recycled | DeleteStatus::Deleted
-            ),
-            "{result:?}"
-        );
-        if result.status == DeleteStatus::Deleted {
-            assert!(result.reason.is_some(), "fallback permanente vem com motivo");
+        assert_eq!(result.freed_bytes, 0);
+        match result.status {
+            DeleteStatus::Recycled => assert!(!user_temp.join("a.tmp").exists()),
+            DeleteStatus::Failed if result.reason == Some(crate::core::delete::DeleteReason::RecycleWouldDelete) => {
+                assert_eq!(fs::read(user_temp.join("a.tmp")).unwrap(), b"12345");
+            }
+            _ => panic!("a tarefa não pode forçar uma remoção permanente: {result:?}"),
         }
         fs::remove_dir_all(&base).ok();
     }
@@ -1776,6 +1792,11 @@ mod tests {
             &run_options(base.join("x"), Duration::from_secs(1)),
             &counter,
         );
+        assert_eq!(out.status, ScheduleRunStatus::InvalidProfile);
+        let mut bin = profile_with("09:00", vec![ScheduleCategory::RecycleBin]);
+        bin.delete_mode = ScheduleDeleteMode::Recycle;
+        assert!(build_create_args(&bin, r"C:\Cleanarator\cleanarator.exe").is_none());
+        let out = run_schedule_now_with(&bin, &run_options(base.join("x"), Duration::from_secs(1)), &counter);
         assert_eq!(out.status, ScheduleRunStatus::InvalidProfile);
         assert_eq!(counter.0.load(Ordering::SeqCst), 0);
         fs::remove_dir_all(&base).ok();

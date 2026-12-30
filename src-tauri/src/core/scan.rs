@@ -43,21 +43,32 @@ pub fn is_link(meta: &fs::Metadata) -> bool {
 
 pub fn plain_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
     let mut current = std::path::PathBuf::new();
+    let mut last = None;
     for component in path.components() {
         if matches!(component, std::path::Component::ParentDir) {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         current.push(component);
-        if current.is_absolute() && is_link(&fs::symlink_metadata(&current)?) {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
+        if current.is_absolute() {
+            let metadata = fs::symlink_metadata(&current)?;
+            if is_link(&metadata) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            last = Some(metadata);
         }
     }
-    fs::symlink_metadata(path)
+    last.map_or_else(|| fs::symlink_metadata(path), Ok)
 }
 
 /// Lista os itens imediatos de `path` com metadados úteis, sem apagar nada.
 /// Entradas ilegíveis são ignoradas — a varredura não falha por um item.
 pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
+    scan_directory_counted(path).map(|(items, _)| items)
+}
+
+/// Soma bytes e número de ficheiros durante a mesma enumeração.
+pub(crate) fn scan_directory_counted(path: &Path) -> Result<(Vec<ScannedItem>, u64), ScanError> {
+    let mut files = 0;
     let meta = plain_metadata(path).map_err(map_scan_error)?;
     if !meta.is_dir() {
         return Err(ScanError::NotADirectory);
@@ -71,15 +82,23 @@ pub fn scan_directory(path: &Path) -> Result<Vec<ScannedItem>, ScanError> {
         if is_link(&meta) || child.to_str().is_none() { continue; }
         let is_dir = meta.is_dir();
         let kind = if is_dir { ItemKind::Directory } else { ItemKind::File };
+        let size_bytes = if is_dir {
+            let (size, _, count) = dir_stats(&child);
+            files += count;
+            size
+        } else {
+            files += 1;
+            meta.len()
+        };
         items.push(ScannedItem {
             path: child.to_string_lossy().into_owned(),
             kind,
-            size_bytes: entry_size(&child, is_dir),
+            size_bytes,
             protected: false,
             excluded: false,
         });
     }
-    Ok(items)
+    Ok((items, files))
 }
 
 /// Tamanho de um caminho: ficheiro = tamanho; diretório = soma recursiva.
@@ -94,7 +113,8 @@ pub fn entry_size(path: &Path, is_dir: bool) -> u64 {
 /// projeto (M3.3).
 pub fn tree_stats(path: &Path, is_dir: bool) -> (u64, Option<u64>) {
     if is_dir {
-        dir_stats(path)
+        let (size, modified, _) = dir_stats(path);
+        (size, modified)
     } else {
         match fs::metadata(path) {
             Ok(meta) => (meta.len(), meta.modified().ok().and_then(to_epoch_ms)),
@@ -109,7 +129,8 @@ fn to_epoch_ms(time: std::time::SystemTime) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
-fn dir_stats(path: &Path) -> (u64, Option<u64>) {
+fn dir_stats(path: &Path) -> (u64, Option<u64>, u64) {
+    let mut files = 0;
     let mut total = 0u64;
     let mut latest: Option<u64> = None;
     if let Ok(entries) = fs::read_dir(path) {
@@ -117,16 +138,18 @@ fn dir_stats(path: &Path) -> (u64, Option<u64>) {
             let Ok(meta) = entry.metadata() else { continue };
             if is_link(&meta) { continue; }
             if meta.is_dir() {
-                let (size, modified) = dir_stats(&entry.path());
+                let (size, modified, count) = dir_stats(&entry.path());
+                files += count;
                 total += size;
                 latest = latest.max(modified);
             } else {
+                files += 1;
                 total += meta.len();
                 latest = latest.max(meta.modified().ok().and_then(to_epoch_ms));
             }
         }
     }
-    (total, latest)
+    (total, latest, files)
 }
 
 pub(crate) fn map_scan_error(err: std::io::Error) -> ScanError {

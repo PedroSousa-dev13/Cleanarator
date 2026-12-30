@@ -459,7 +459,7 @@ fn build_item(
         risk: path_rule.risk,
         requires_close: rule.requires_close,
         protected: blocklist.is_blocked(&path),
-        excluded: exclusions.is_excluded(&path),
+        excluded: exclusions.protects_path(&path),
     })
 }
 

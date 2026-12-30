@@ -34,6 +34,7 @@ pub async fn run_elevated_delete<R: tauri::Runtime>(
         let job = elevation::new_job(paths, registry_targets, mode, restore_point);
         let result = elevation::run_elevated(job, mode);
         if mode != DeleteMode::Simulate && !result.results.is_empty() {
+            super::scan::update_disk_index(&result.results);
             let warning = match result.status {
                 ElevationStatus::Completed => None,
                 other => Some(format!("{other:?}")),

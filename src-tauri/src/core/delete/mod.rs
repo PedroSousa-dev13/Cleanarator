@@ -50,6 +50,11 @@ pub enum DeleteReason {
     /// Item já estava na Reciclagem — esvaziar é sempre permanente.
     RecycleBinItem,
     RecycleAborted,
+    RecycleUnavailable,
+    RecycleWouldDelete,
+    RecycleNetwork,
+    RequiresPermanent,
+    DuplicateTarget,
     RegistryBackupSaved,
     RegistryBackupFailed,
     DockerPermanent,
@@ -218,6 +223,7 @@ enum Prepared {
 struct PrepareCtx<'a> {
     paths: &'a [String],
     mode: DeleteMode,
+    duplicates: Vec<bool>,
     blocklist: &'a Blocklist,
     exclusions: &'a ExclusionList,
 }
@@ -227,7 +233,7 @@ fn prepare_one(index: usize, ctx: &PrepareCtx<'_>) -> Prepared {
     if ctx.blocklist.is_blocked(path) {
         return Prepared::Settled(make_result(path, DeleteStatus::Protected, 0, 0, None, None));
     }
-    if ctx.exclusions.is_excluded(path) {
+    if ctx.exclusions.protects_path(path) {
         return Prepared::Settled(make_result(
             path,
             DeleteStatus::Protected,
@@ -236,6 +242,9 @@ fn prepare_one(index: usize, ctx: &PrepareCtx<'_>) -> Prepared {
             Some(DeleteReason::ExcludedByUser),
             None,
         ));
+    }
+    if ctx.duplicates.get(index) == Some(&true) {
+        return Prepared::Settled(make_result(path, DeleteStatus::Protected, 0, 0, Some(DeleteReason::DuplicateTarget), None));
     }
     let target = Path::new(path);
     if !target.is_absolute() {
@@ -249,11 +258,12 @@ fn prepare_one(index: usize, ctx: &PrepareCtx<'_>) -> Prepared {
         }
     };
     let is_dir = meta.is_dir();
-    let size = match ctx.mode {
-        // Permanente: ficheiros já têm o tamanho no `meta`; pastas são medidas
-        // no mesmo worker que as apaga (evita pré-varrimento duplicado).
-        DeleteMode::Permanent => if is_dir { 0 } else { meta.len() },
-        DeleteMode::Recycle | DeleteMode::Simulate => entry_size(target, is_dir),
+    let size = if !is_dir {
+        meta.len()
+    } else if ctx.mode == DeleteMode::Permanent {
+        0
+    } else {
+        entry_size(target, true)
     };
     // Simulação: validação, blocklist e medição completas, ZERO mutações.
     if ctx.mode == DeleteMode::Simulate {
@@ -262,40 +272,30 @@ fn prepare_one(index: usize, ctx: &PrepareCtx<'_>) -> Prepared {
     Prepared::Ready { path: path.clone(), is_dir, size }
 }
 
-fn recycle_outcome_to_result(
-    path: &str,
-    is_dir: bool,
-    size: u64,
-    outcome: RecycleOutcome,
-) -> DeleteItemResult {
-    let target = Path::new(path);
-    match outcome {
-        RecycleOutcome::Recycled => {
-            if !target.exists() {
-                make_result(path, DeleteStatus::Recycled, 0, size, None, None)
-            } else {
-                // Alvo ainda existe: não afirmamos reciclagem. Fallback explícito.
-                permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
+fn recycle_outcome_to_result(path: &str, size: u64, outcome: RecycleOutcome) -> DeleteItemResult {
+    // Reciclagem nunca autoriza uma segunda tentativa de remoção permanente.
+    let reason = match outcome {
+        RecycleOutcome::Recycled | RecycleOutcome::ShellPermanent => {
+            match Path::new(path).try_exists() {
+                Ok(false) if outcome == RecycleOutcome::Recycled => {
+                    return make_result(path, DeleteStatus::Recycled, 0, size, None, None);
+                }
+                Ok(false) => {
+                    return make_result(path, DeleteStatus::Deleted, size, size, Some(DeleteReason::RecycleFallbackShellPermanent), None);
+                }
+                Err(err) => return make_result(path, classify_delete_error(err), 0, size, None, None),
+                Ok(true) => DeleteReason::RecycleUnavailable,
             }
         }
-        RecycleOutcome::Aborted => {
-            // Cancelamento do utilizador/sistema: nunca forçar permanente.
-            make_result(path, DeleteStatus::Failed, 0, size, Some(DeleteReason::RecycleAborted), None)
-        }
-        RecycleOutcome::ShellPermanent => {
-            if !target.exists() {
-                make_result(path, DeleteStatus::Deleted, size, size, Some(DeleteReason::RecycleFallbackShellPermanent), None)
-            } else {
-                permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
-            }
-        }
-        RecycleOutcome::NetworkVolume => {
-            permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackNetworkVolume))
-        }
-        RecycleOutcome::Unavailable => {
-            permanent_remove(path, target, is_dir, size, Some(DeleteReason::RecycleFallbackUnavailable))
-        }
-    }
+        RecycleOutcome::InUse => return make_result(path, DeleteStatus::InUse, 0, size, None, None),
+        RecycleOutcome::PermissionDenied => return make_result(path, DeleteStatus::PermissionDenied, 0, size, None, None),
+        RecycleOutcome::NotFound => return make_result(path, DeleteStatus::NotFound, 0, size, None, None),
+        RecycleOutcome::NetworkVolume => DeleteReason::RecycleNetwork,
+        RecycleOutcome::Unavailable => DeleteReason::RecycleUnavailable,
+        RecycleOutcome::WouldDelete => DeleteReason::RecycleWouldDelete,
+        RecycleOutcome::Aborted => DeleteReason::RecycleAborted,
+    };
+    make_result(path, DeleteStatus::Failed, 0, size, Some(reason), None)
 }
 
 /// Apaga/move APENAS os caminhos da lista recebida, revalidando cada um contra
@@ -335,7 +335,15 @@ where
         on_progress(DeleteProgress { done: 0, total: 0, path: String::new() });
         return Vec::new();
     }
-    let ctx = PrepareCtx { paths, mode, blocklist, exclusions };
+    let duplicates = if mode == DeleteMode::Simulate || paths.len() < 2 {
+        Vec::new()
+    } else {
+        // Duas threads podem concluir a mesma remoção no NTFS antes de o
+        // primeiro handle fechar. Só a primeira ocorrência pode alterar o disco.
+        let mut seen = std::collections::HashSet::new();
+        paths.iter().map(|path| !seen.insert(path.replace('/', "\\").trim_end_matches('\\').to_lowercase())).collect()
+    };
+    let ctx = PrepareCtx { paths, mode, duplicates, blocklist, exclusions };
 
     match mode {
         DeleteMode::Simulate => {
@@ -361,7 +369,7 @@ where
         }
         DeleteMode::Recycle => {
             let mut results: Vec<Option<DeleteItemResult>> = vec![None; total];
-            let mut sizes: Vec<(bool, u64)> = vec![(false, 0); total];
+            let mut sizes = vec![0; total];
             let mut throttle = ProgressThrottle::new();
             for chunk_start in (0..total).step_by(self::recycle::RECYCLE_BATCH_SIZE) {
                 let chunk_end = (chunk_start + self::recycle::RECYCLE_BATCH_SIZE).min(total);
@@ -378,17 +386,11 @@ where
                     let global = chunk_start + offset;
                     match item {
                         Prepared::Settled(result) => results[global] = Some(result),
-                        Prepared::Ready { path, is_dir, size } => {
+                        Prepared::Ready { path, size, .. } => {
                             if is_in_recycle_bin(&path) {
-                                results[global] = Some(permanent_remove(
-                                    &path,
-                                    Path::new(&path),
-                                    is_dir,
-                                    size,
-                                    Some(DeleteReason::RecycleBinItem),
-                                ));
+                                results[global] = Some(make_result(&path, DeleteStatus::Failed, 0, size, Some(DeleteReason::RequiresPermanent), None));
                             } else {
-                                sizes[global] = (is_dir, size);
+                                sizes[global] = size;
                                 batch_indices.push(global);
                                 batch_paths.push(PathBuf::from(path));
                             }
@@ -397,15 +399,13 @@ where
                 }
                 if !batch_paths.is_empty() {
                     let outcomes = recycler.recycle_batch(&batch_paths);
-                    for (pos, outcome) in outcomes.into_iter().enumerate() {
-                        let global = batch_indices[pos];
-                        let (is_dir, size) = sizes[global];
-                        results[global] = Some(recycle_outcome_to_result(&paths[global], is_dir, size, outcome));
+                    for (pos, global) in batch_indices.into_iter().enumerate() {
+                        let outcome = outcomes.get(pos).copied().unwrap_or(RecycleOutcome::Unavailable);
+                        results[global] = Some(recycle_outcome_to_result(&paths[global], sizes[global], outcome));
                     }
                 }
                 throttle.emit(chunk_end, total, "", &mut on_progress);
             }
-            on_progress(DeleteProgress { done: total, total, path: String::new() });
             results.into_iter().map(|result| result.unwrap()).collect()
         }
     }
@@ -438,7 +438,7 @@ fn permanent_remove(
 
 fn classify_delete_error(err: io::Error) -> DeleteStatus {
     match err.raw_os_error() {
-        Some(32) => DeleteStatus::InUse, // ERROR_SHARING_VIOLATION
+        Some(32 | 33 | 1224) => DeleteStatus::InUse, // partilha, bloqueio ou ficheiro mapeado
         _ => match err.kind() {
             io::ErrorKind::PermissionDenied => DeleteStatus::PermissionDenied,
             io::ErrorKind::NotFound => DeleteStatus::NotFound,
@@ -695,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_recycled_claim_falls_back_explicitly() {
+    fn untrusted_recycled_claim_keeps_file() {
         let dir = tmp("untrusted-recycle");
         let target = dir.join("stays.tmp");
         fs::write(&target, b"1234").unwrap();
@@ -710,15 +710,15 @@ mod tests {
             &mut liar,
             |_| {},
         );
-        assert_eq!(results[0].status, DeleteStatus::Deleted);
-        assert_eq!(results[0].reason, Some(DeleteReason::RecycleFallbackUnavailable));
-        assert_eq!(results[0].freed_bytes, 4);
-        assert!(!target.exists());
+        assert_eq!(results[0].status, DeleteStatus::Failed);
+        assert_eq!(results[0].reason, Some(DeleteReason::RecycleUnavailable));
+        assert_eq!(results[0].freed_bytes, 0);
+        assert!(target.exists());
         fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn recycle_fallback_by_item_is_explicit_with_reason_and_freed_bytes() {
+    fn unavailable_recycling_never_deletes_the_original() {
         let dir = tmp("fallback-by-item");
         let ok = dir.join("a.txt");
         let bad = dir.join("b.txt");
@@ -740,13 +740,10 @@ mod tests {
             &mut fake,
             |_| {},
         );
-        assert_eq!(results[0].status, DeleteStatus::Deleted);
-        assert_eq!(results[0].reason, Some(DeleteReason::RecycleFallbackNetworkVolume));
-        assert_eq!(results[0].freed_bytes, 5);
-        assert_eq!(results[1].status, DeleteStatus::Deleted);
-        assert_eq!(results[1].reason, Some(DeleteReason::RecycleFallbackUnavailable));
-        assert_eq!(results[1].freed_bytes, 9);
-        assert!(!ok.exists() && !bad.exists());
+        assert!(results.iter().all(|item| item.status == DeleteStatus::Failed && item.freed_bytes == 0));
+        assert_eq!(results[0].reason, Some(DeleteReason::RecycleNetwork));
+        assert_eq!(results[1].reason, Some(DeleteReason::RecycleUnavailable));
+        assert!(ok.exists() && bad.exists());
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -797,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn item_already_in_recycle_bin_is_permanent_with_explicit_reason() {
+    fn item_already_in_recycle_bin_requires_permanent_mode() {
         let base = tmp("recycle-bin-item");
         let fake_bin = base.join("$Recycle.Bin").join("S-1-5-21-test");
         fs::create_dir_all(&fake_bin).unwrap();
@@ -819,11 +816,43 @@ mod tests {
             |_| {},
         );
         assert_eq!(calls.get(), 0);
-        assert_eq!(results[0].status, DeleteStatus::Deleted);
-        assert_eq!(results[0].reason, Some(DeleteReason::RecycleBinItem));
-        assert_eq!(results[0].freed_bytes, 8);
-        assert!(!item.exists());
+        assert_eq!(results[0].status, DeleteStatus::Failed);
+        assert_eq!(results[0].reason, Some(DeleteReason::RequiresPermanent));
+        assert_eq!(results[0].freed_bytes, 0);
+        assert!(item.exists());
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn protected_descendant_blocks_removing_its_parent() {
+        let root = tmp("excluded-parent");
+        let file = root.join("keep.txt");
+        fs::write(&file, b"keep").unwrap();
+        let exclusions = ExclusionList::new(&[as_path(&file)]);
+        for mode in [DeleteMode::Recycle, DeleteMode::Permanent, DeleteMode::Simulate] {
+            let results = delete_items(&[as_path(&root)], mode, &Blocklist::windows_default(), &exclusions, |_| {});
+            assert_eq!(results[0].reason, Some(DeleteReason::ExcludedByUser));
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_file_does_not_prevent_other_confirmed_deletions() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tmp("locked");
+        let locked = root.join("locked.txt");
+        let other = root.join("other.txt");
+        fs::write(&locked, b"busy").unwrap();
+        fs::write(&other, b"ok").unwrap();
+        let handle = fs::OpenOptions::new().read(true).share_mode(1).open(&locked).unwrap();
+        let results = delete_items(&[as_path(&locked), as_path(&other)], DeleteMode::Permanent, &Blocklist::windows_default(), &ExclusionList::default(), |_| {});
+        assert_eq!(results[0].status, DeleteStatus::InUse);
+        assert_eq!(results[1].status, DeleteStatus::Deleted);
+        assert!(locked.exists());
+        drop(handle);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -951,6 +980,11 @@ mod tests {
         assert_eq!(results.len(), 3, "cada entrada produz exatamente um resultado");
         assert!(results.iter().all(|r| r.path == path && r.status == DeleteStatus::Simulated));
         assert!(p.exists(), "simulação nunca apaga");
+        let permanent = delete_items(&paths, DeleteMode::Permanent, &Blocklist::windows_default(), &ExclusionList::default(), |_| {});
+        assert_eq!(permanent.len(), 3);
+        assert_eq!(permanent[0].status, DeleteStatus::Deleted);
+        assert!(permanent[1..].iter().all(|r| r.reason == Some(DeleteReason::DuplicateTarget)));
+        assert_eq!(permanent.iter().map(|r| r.freed_bytes).sum::<u64>(), 4);
         fs::remove_dir_all(&dir).ok();
     }
 }

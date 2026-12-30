@@ -103,6 +103,9 @@ export function DiskScreen() {
   const loading = useDiskScan((s) => s.loading);
   const error = useDiskScan((s) => s.error);
   const scan = useDiskScan((s) => s.scan);
+  const browse = useDiskScan((s) => s.browse);
+  const opening = useDiskScan((s) => s.opening);
+  const scannedAt = useDiskScan((s) => s.scannedAt);
   const cancel = useDiskScan((s) => s.cancel);
   const setError = useDiskScan((s) => s.setError);
   const section = useCurrentView((s) => s.section);
@@ -129,7 +132,7 @@ export function DiskScreen() {
     }
   }
   function explore(item: ScannedItem) {
-    if (item.kind === "directory") void scan([...trail, item.path]);
+    if (item.kind === "directory") void browse([...trail, item.path]);
     else setSelected(item.path);
   }
   const list = (files ? report?.largest : report?.items) ?? [];
@@ -160,19 +163,6 @@ export function DiskScreen() {
   useEffect(() => {
     setCandidates(planItems, false);
   }, [planItems, setCandidates]);
-  useEffect(
-    () =>
-      useDeletionPlan.subscribe((current, previous) => {
-        if (
-          previous.dialogOpen &&
-          previous.phase === "done" &&
-          !current.dialogOpen &&
-          trail.length
-        )
-          void scan(trail);
-      }),
-    [trail],
-  );
 
   const selectedPaths = planItems
     .map((item) => item.path)
@@ -181,7 +171,7 @@ export function DiskScreen() {
     .filter((item) => checked.has(item.path))
     .reduce((sum, item) => sum + item.sizeBytes, 0);
   const canClean =
-    !types && !compare && list.length > 0 && !loading && !dialogOpen;
+    !types && !compare && list.length > 0 && !loading && !opening && !dialogOpen;
   return (
     <Screen id="disco">
       <div className="actions">
@@ -228,7 +218,8 @@ export function DiskScreen() {
               <button
                 key={path}
                 className="text"
-                onClick={() => scan(trail.slice(0, i + 1))}
+                disabled={i === trail.length - 1}
+                onClick={() => browse(trail.slice(0, i + 1))}
               >
                 {i ? path.split("\\").pop() : path}
                 <ChevronRight />
@@ -244,7 +235,13 @@ export function DiskScreen() {
               {DISK_MESSAGES.backendLabels[report.backend]}
             </span>
             <span className="dim">
-              {DISK_MESSAGES.cacheNote(report.cacheHits, report.cacheMisses)}
+              {DISK_MESSAGES.scannedAt(formatDateTime(scannedAt))}
+            </span>
+            <button type="button" className="text" disabled={opening} onClick={() => scan(trail)}>
+              <RefreshCw /> {DISK_MESSAGES.refresh}
+            </button>
+            <span role="status">
+              {opening && DISK_MESSAGES.opening}
             </span>
           </div>
           {!!(report.skipped || report.omitted) && (

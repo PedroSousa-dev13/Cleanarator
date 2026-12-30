@@ -43,6 +43,15 @@ const toolNames: Record<DevArtifactType, string> = {
   cargoSources: "Rust / Cargo",
   nodeModules: "Node.js",
   nextCache: "Next.js",
+  pythonToolCache: "Python",
+  angularCache: "Angular",
+  turboCache: "Turborepo",
+  parcelCache: "Parcel",
+  dotnetObj: ".NET",
+  gradleBuild: "Gradle",
+  cypressCache: "Cypress",
+  electronCache: "Electron",
+  npxCache: "npm",
   npmCache: "npm",
   pnpmStore: "pnpm",
   yarnCache: "Yarn",
@@ -112,6 +121,7 @@ function Analysis({ mode }: { mode: DevMode }) {
         if (
           previous.dialogOpen &&
           previous.phase === "done" &&
+          previous.mode !== "simulate" &&
           !current.dialogOpen
         )
           void analyze(mode);
@@ -330,7 +340,7 @@ function groupName(item: DevArtifact, projects: boolean) {
   return parts
     .slice(
       0,
-      item.artifactType === "nextCache" || item.artifactType === "yarnCache"
+      ["nextCache", "yarnCache", "angularCache", "turboCache"].includes(item.artifactType)
         ? -2
         : -1,
     )

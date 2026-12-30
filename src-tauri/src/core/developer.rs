@@ -19,6 +19,15 @@ pub enum DevArtifactType {
     NugetCache,
     PythonBytecode,
     NextCache,
+    PythonToolCache,
+    AngularCache,
+    TurboCache,
+    ParcelCache,
+    DotnetObj,
+    GradleBuild,
+    CypressCache,
+    ElectronCache,
+    NpxCache,
     NodeModules,
     NpmCache,
     PnpmStore,
@@ -211,6 +220,13 @@ const fn cache(
 pub const CACHE_LOCATIONS: &[CacheLocation] = &[
     cache("cargo-archives", "Rust / Cargo", Base::CargoHome, "registry/cache", DevArtifactType::CargoArchives, CacheImpact::Redownload, false),
     cache("cargo-sources", "Rust / Cargo", Base::CargoHome, "registry/src", DevArtifactType::CargoSources, CacheImpact::Redownload, false),
+    cache("npx-cache", "npm", Base::LocalAppData, "npm-cache/_npx", DevArtifactType::NpxCache, CacheImpact::Redownload, true),
+    cache("electron-cache", "Electron", Base::LocalAppData, "electron/Cache", DevArtifactType::ElectronCache, CacheImpact::Redownload, true),
+    cache("electron-builder", "Electron", Base::LocalAppData, "electron-builder/Cache", DevArtifactType::ElectronCache, CacheImpact::Redownload, true),
+    cache("cypress-cache", "Cypress", Base::LocalAppData, "Cypress/Cache", DevArtifactType::CypressCache, CacheImpact::Redownload, true),
+    cache("vscode-roaming-cache", "VS Code", Base::RoamingAppData, "Code/Cache", DevArtifactType::VsCodeCachedData, CacheImpact::Safe, true),
+    cache("vscode-roaming-code", "VS Code", Base::RoamingAppData, "Code/Code Cache", DevArtifactType::VsCodeCachedData, CacheImpact::Safe, true),
+    cache("vscode-gpu", "VS Code", Base::RoamingAppData, "Code/GPUCache", DevArtifactType::VsCodeCachedData, CacheImpact::Safe, true),
     cache("npm-cache", "npm", Base::LocalAppData, "npm-cache/_cacache", DevArtifactType::NpmCache, CacheImpact::Redownload, false),
     cache("pnpm-store", "pnpm", Base::LocalAppData, "pnpm/store", DevArtifactType::PnpmStore, CacheImpact::Redownload, false),
     cache("yarn-cache", "Yarn", Base::LocalAppData, "Yarn/Cache", DevArtifactType::YarnCache, CacheImpact::Redownload, false),
@@ -281,6 +297,7 @@ fn measure_caches(
     // paralelo, preservando a ordem das linhas existentes e o mesmo critério
     // de omissão (NotFound / base inválida).
     let mut prepared = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for location in CACHE_LOCATIONS {
         let Some(base) = resolve_base(location.base, home, local, roaming, cargo) else {
             continue;
@@ -296,7 +313,9 @@ fn measure_caches(
         let Some(path) = dir.to_str().map(str::to_owned) else {
             continue;
         };
-        prepared.push((location, dir, path));
+        if dir != home && dir != local && dir != roaming && dir != cargo && seen.insert(path.to_lowercase()) {
+            prepared.push((location, dir, path));
+        }
     }
     map_ordered(prepared.len(), |index| {
         let (location, dir, path) = &prepared[index];
@@ -409,6 +428,23 @@ fn walk(dir: &Path, depth: usize, blocklist: &Blocklist, found: &mut Vec<DevArti
 /// dentro de uma pasta `Yarn`.
 fn artifact_type(name: &str, child: &Path) -> Option<DevArtifactType> {
     match name {
+        ".pytest_cache" | ".mypy_cache" | ".ruff_cache"
+            if marker(child, "CACHEDIR.TAG") || child.parent().is_some_and(|parent| {
+                ["pyproject.toml", "requirements.txt", "setup.py", "pytest.ini", "mypy.ini", "ruff.toml"]
+                    .iter().any(|file| marker(parent, file))
+            }) => Some(DevArtifactType::PythonToolCache),
+        ".parcel-cache" if marker(child.parent()?, "package.json") => Some(DevArtifactType::ParcelCache),
+        "cache" if parent_dir_name(child).as_deref() == Some(".angular")
+            && marker(child.parent()?.parent()?, "angular.json") => Some(DevArtifactType::AngularCache),
+        "cache" if parent_dir_name(child).as_deref() == Some(".turbo")
+            && marker(child.parent()?.parent()?, "turbo.json") => Some(DevArtifactType::TurboCache),
+        "obj" if marker(child, "project.assets.json") && dotnet_project(child.parent()?) => {
+            Some(DevArtifactType::DotnetObj)
+        }
+        "build" if (marker(child.parent()?, "build.gradle") || marker(child.parent()?, "build.gradle.kts"))
+            && ["classes", "intermediates", "outputs"].iter().any(|dir| {
+                crate::core::scan::plain_metadata(&child.join(dir)).is_ok_and(|m| m.is_dir())
+            }) => Some(DevArtifactType::GradleBuild),
         "target" => Some(DevArtifactType::RustTarget),
         "__pycache__" => Some(DevArtifactType::PythonBytecode),
         "cache" if parent_dir_name(child).as_deref() == Some(".next") => {
@@ -423,6 +459,20 @@ fn artifact_type(name: &str, child: &Path) -> Option<DevArtifactType> {
         }
         _ => None,
     }
+}
+
+fn marker(parent: &Path, file: &str) -> bool {
+    crate::core::scan::plain_metadata(&parent.join(file)).is_ok_and(|m| m.is_file())
+}
+
+fn dotnet_project(parent: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(parent) else { return false };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.extension().and_then(|e| e.to_str()).is_some_and(|ext|
+            matches!(ext.to_ascii_lowercase().as_str(), "csproj" | "fsproj" | "vbproj")
+        ) && entry.metadata().is_ok_and(|m| m.is_file() && !crate::core::scan::is_link(&m))
+    })
 }
 
 fn parent_dir_name(child: &Path) -> Option<String> {
@@ -444,7 +494,8 @@ fn is_unity_like(child: &Path) -> bool {
 fn project_meta(artifact_type: DevArtifactType) -> (CacheImpact, bool) {
     use DevArtifactType::*;
     match artifact_type {
-        RustTarget | NextCache | PythonBytecode => (CacheImpact::Safe, false),
+        RustTarget | NextCache | PythonBytecode | PythonToolCache => (CacheImpact::Safe, false),
+        AngularCache | TurboCache | ParcelCache | DotnetObj | GradleBuild => (CacheImpact::Safe, true),
         UnityLibrary => (CacheImpact::Redownload, true),
         _ => (CacheImpact::Redownload, false),
     }
@@ -546,6 +597,18 @@ pub fn suggest_developer_roots_in(home: &Path, roots: &[String]) -> Vec<String> 
     };
     let existing: Vec<String> = roots.iter().map(|r| normalized(r)).collect();
     let candidates = [
+        home.join("Projects"),
+        home.join("Projetos"),
+        home.join("code"),
+        home.join("GitHub"),
+        home.join("GitLab"),
+        home.join("Documents\\Projetos"),
+        home.join("Documents\\GitLab"),
+        home.join("Documents\\Repos"),
+        home.join("AndroidStudioProjects"),
+        home.join("IdeaProjects"),
+        home.join("PyCharmProjects"),
+        home.join("RiderProjects"),
         home.join("source"),
         home.join("source\\repos"),
         home.join("Documents\\GitHub"),
@@ -654,6 +717,48 @@ mod tests {
             }
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn guarded_project_caches_ignore_generic_and_unverified_directories() {
+        let home = tmp("project-caches");
+        for file in [
+            "api/pyproject.toml", "api/.pytest_cache/data", "api/.mypy_cache/data", "api/.ruff_cache/data",
+            "web/angular.json", "web/.angular/cache/data", "web/turbo.json", "web/.turbo/cache/data",
+            "web/package.json", "web/.parcel-cache/data", "app/App.csproj", "app/obj/project.assets.json",
+            "android/build.gradle.kts", "android/build/intermediates/class",
+            "other/.pytest_cache/data", "other/.angular/cache/data", "other/.turbo/cache/data",
+            "other/.parcel-cache/data", "other/obj/project.assets.json", "other/build/classes/notes",
+            "android/bin/file", "app/bin/notes", "app/dist/file", "web/.turbo/config.json",
+        ] {
+            write_file(&home.join(file), b"x");
+        }
+        let report = analyze_root(&as_path(&home), &Blocklist::windows_default());
+        assert_eq!(report.artifacts.len(), 8);
+        assert!(report.artifacts.iter().all(|a| a.size_bytes == 1 && a.impact == CacheImpact::Safe
+            && !Path::new(&a.path).starts_with(home.join("other"))));
+        assert_eq!(find(&report, DevArtifactType::DotnetObj).removal, DevRemoval::Filesystem);
+        assert!(find(&report, DevArtifactType::GradleBuild).requires_close);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn new_global_caches_exclude_editor_preferences_and_user_data() {
+        let home = tmp("more-global");
+        let local = home.join("local");
+        let roaming = home.join("roaming");
+        for file in ["npm-cache/_npx/pkg", "Cypress/Cache/data", "electron/Cache/data",
+            "electron-builder/Cache/data", "Cypress/Projects/data", "electron/settings.json"] {
+            write_file(&local.join(file), b"1");
+        }
+        for file in ["Cache/data", "Code Cache/data", "GPUCache/data", "User/settings.json", "User/keybindings.json"] {
+            write_file(&roaming.join("Code").join(file), b"1");
+        }
+        let caches = measure_caches(&home, &local, &roaming, &home.join(".cargo"), &Blocklist::windows_default());
+        let items: Vec<_> = caches.iter().flat_map(|report| &report.artifacts).collect();
+        assert_eq!(items.len(), 7);
+        assert!(items.iter().all(|a| a.requires_close && a.size_bytes == 1));
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -1065,10 +1170,12 @@ mod tests {
         let home = tmp("suggest-home");
         fs::create_dir_all(home.join("Documents\\GitHub")).unwrap();
         fs::create_dir_all(home.join("source")).unwrap();
+        fs::create_dir_all(home.join("AndroidStudioProjects")).unwrap();
         fs::create_dir_all(home.join("repos")).unwrap();
         let all = suggest_developer_roots_in(&home, &[]);
         assert!(all.contains(&home.join("Documents\\GitHub").to_string_lossy().into_owned()));
         assert!(all.contains(&home.join("source").to_string_lossy().into_owned()));
+        assert!(all.contains(&as_path(&home.join("AndroidStudioProjects"))));
         assert!(all.contains(&home.join("repos").to_string_lossy().into_owned()));
         assert_eq!(
             all,

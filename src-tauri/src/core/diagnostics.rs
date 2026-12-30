@@ -39,6 +39,8 @@ pub struct LogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub reason_counts: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub failure_counts: BTreeMap<String, usize>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -166,6 +168,7 @@ pub fn summarize_for_log(
         simulated_bytes: 0,
         warning,
         reason_counts: BTreeMap::new(),
+        failure_counts: BTreeMap::new(),
     };
     for r in results {
         match r.status {
@@ -181,7 +184,12 @@ pub fn summarize_for_log(
                 entry.simulated += 1;
                 entry.simulated_bytes += r.size_bytes;
             }
-            _ => entry.failed += 1,
+            status => {
+                entry.failed += 1;
+                if let Ok(serde_json::Value::String(key)) = serde_json::to_value(status) {
+                    *entry.failure_counts.entry(key).or_insert(0) += 1;
+                }
+            }
         }
         if let Some(reason) = r.reason {
             if let Ok(serde_json::Value::String(key)) = serde_json::to_value(reason) {
@@ -490,6 +498,7 @@ mod tests {
         assert_eq!(first["recycled"], 1);
         assert_eq!(first["simulated"], 1);
         assert_eq!(first["failed"], 1);
+        assert_eq!(first["failureCounts"]["protected"], 1);
         assert_eq!(first["freedBytes"], 150, "reciclado não soma a libertado");
         assert_eq!(first["recycledBytes"], 200);
         assert_eq!(first["simulatedBytes"], 70);

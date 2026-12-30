@@ -10,10 +10,8 @@
 // atributos) é feita em funções puras sobre slices — testável com registos
 // sintéticos, sem admin nem volume real.
 
-use crate::core::disk::{FileTypeCategory, ScanData, TypeUsage, classify_extension, is_volume_root};
-use crate::core::scan::{ItemKind, ScanError, ScannedItem};
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use crate::core::disk::{DiskIndex, ScanData, is_volume_root};
+use crate::core::scan::ScanError;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +206,7 @@ pub fn parse_mft_record(raw: &[u8], bytes_per_sector: u32) -> Option<RecordInfo>
         let non_resident = record[pos + 8] != 0;
         let name_len = record[pos + 9] as usize;
 
+        if attr_type == 0xc0 { return None; } // $REPARSE_POINT
         if non_resident {
             if pos + 64 <= record.len() && pos + 64 <= pos + attr_len && attr_type == 0x80 && name_len == 0 {
                 let real_size = u64::from_le_bytes(record[pos + 48..pos + 56].try_into().ok()?);
@@ -223,6 +222,8 @@ pub fn parse_mft_record(raw: &[u8], bytes_per_sector: u32) -> Option<RecordInfo>
                 let value = &record[pos + value_offset..pos + value_offset + value_len];
                 match attr_type {
                     0x10 if value.len() >= 36 => {
+                        let flags = u32::from_le_bytes(value[32..36].try_into().ok()?);
+                        if flags & 0x400 != 0 { return None; } // FILE_ATTRIBUTE_REPARSE_POINT
                         modified_ms = filetime_to_ms(u64::from_le_bytes(
                             value[8..16].try_into().ok()?,
                         ));
@@ -230,11 +231,11 @@ pub fn parse_mft_record(raw: &[u8], bytes_per_sector: u32) -> Option<RecordInfo>
                     0x30 if value.len() >= 66 && value[64] > 0 => {
                         let namespace = value[65];
                         let file_name_len = value[64] as usize;
-                        let utf16_len = file_name_len.min((value.len() - 66) / 2);
-                        let units: Vec<u16> = (0..utf16_len)
+                        if file_name_len > (value.len() - 66) / 2 { return None; }
+                        let units: Vec<u16> = (0..file_name_len)
                             .map(|i| u16::from_le_bytes([value[66 + i * 2], value[66 + i * 2 + 1]]))
                             .collect();
-                        let text = String::from_utf16_lossy(&units);
+                        let text = String::from_utf16(&units).ok()?;
                         let parent = u64::from_le_bytes(value[0..8].try_into().ok()?)
                             & 0x0000_FFFF_FFFF_FFFF;
                         let better = match &name {
@@ -305,165 +306,64 @@ pub fn mft_data_runs(record0: &[u8], bytes_per_sector: u32) -> Option<Vec<DataRu
     None
 }
 
-fn push_largest(heap: &mut BinaryHeap<Reverse<(u64, String)>>, size: u64, path: &str) {
-    if heap.len() < 100 || heap.peek().is_some_and(|Reverse((min, _))| size > *min) {
-        heap.push(Reverse((size, path.to_string())));
-        if heap.len() > 100 {
-            heap.pop();
+/// Reconstrói uma única árvore para o relatório e a navegação. Cada FRN só
+/// tem um pai. Um ciclo sem ligação à raiz fica fora da árvore e conta como
+/// ignorado. Não é preciso guardar o caminho absoluto de cada ficheiro.
+fn build_index(
+    records: &[Option<RecordInfo>],
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<(ScanData, DiskIndex)>, ScanError> {
+    const ROOT: usize = 5;
+    if !records.get(ROOT).and_then(Option::as_ref).is_some_and(|r| r.in_use && r.is_dir) {
+        return Ok(None);
+    }
+    let mut children = vec![Vec::new(); records.len()];
+    let mut skipped = 0;
+    for (id, record) in records.iter().enumerate() {
+        if id % 4096 == 0 && cancelled() { return Err(ScanError::Cancelled); }
+        let Some(record) = record else { continue };
+        if !record.in_use || id == ROOT { continue; }
+        skipped += 1;
+        let parent = record.parent_frn as usize;
+        if parent < records.len() && parent != id && !record.name.is_empty()
+            && !record.name.contains(['\\', '/', ':', '\0'])
+            && !matches!(record.name.as_str(), "." | "..")
+        {
+            children[parent].push(id);
         }
     }
+
+    let mut index = DiskIndex::default();
+    let mut pending = vec![(ROOT, root.to_owned(), false)];
+    while let Some((id, path, expanded)) = pending.pop() {
+        if cancelled() { return Err(ScanError::Cancelled); }
+        if expanded {
+            index.aggregate(&path, if id == ROOT { skipped } else { 0 })?;
+            continue;
+        }
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        pending.push((id, path.clone(), true));
+        for &child in &children[id] {
+            let Some(entry) = &records[child] else { continue };
+            skipped -= 1;
+            if entry.is_dir {
+                dirs.push(entry.name.clone());
+                pending.push((child, path.join(&entry.name), false));
+            } else {
+                files.push((entry.name.clone(), entry.size));
+            }
+        }
+        index.insert(path, files, dirs, 0);
+    }
+    let data = index.data(root)?;
+    Ok(Some((data, index)))
 }
 
-/// Constrói os dados do relatório a partir dos registos (FRN = índice na
-/// lista). Raiz = FRN 5. Registos fora da árvore da raiz contam como `skipped`.
-pub fn build_scan_data(records: &[Option<RecordInfo>], root_path: &str) -> Option<ScanData> {
-    const ROOT_FRN: usize = 5;
-    if records.len() <= ROOT_FRN || records[ROOT_FRN].is_none() {
-        return None;
-    }
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); records.len()];
-    for (index, record) in records.iter().enumerate() {
-        let Some(record) = record else { continue };
-        if !record.in_use || index == ROOT_FRN {
-            continue;
-        }
-        let parent = record.parent_frn as usize;
-        if parent < records.len() && parent != index {
-            children[parent].push(index);
-        }
-    }
-
-    // Totais recursivos em pós-ordem iterativa (protege contra ciclos).
-    let mut totals = vec![0u64; records.len()];
-    let mut file_counts = vec![0u64; records.len()];
-    let mut visited = vec![false; records.len()];
-    let mut stack = vec![(ROOT_FRN, false)];
-    while let Some((frn, expanded)) = stack.pop() {
-        if expanded {
-            let Some(record) = &records[frn] else { continue };
-            let mut total = if record.is_dir { 0 } else { record.size };
-            let mut count = if record.is_dir { 0 } else { 1 };
-            for &child in &children[frn] {
-                total = total.saturating_add(totals[child]);
-                count += file_counts[child];
-            }
-            totals[frn] = total;
-            file_counts[frn] = count;
-        } else {
-            if visited[frn] {
-                continue;
-            }
-            visited[frn] = true;
-            stack.push((frn, true));
-            for &child in &children[frn] {
-                if !visited[child] {
-                    stack.push((child, false));
-                }
-            }
-        }
-    }
-
-    let root_prefix = if root_path.ends_with('\\') {
-        root_path.to_string()
-    } else {
-        format!("{root_path}\\")
-    };
-    let mut paths: Vec<Option<String>> = vec![None; records.len()];
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    let mut items: Vec<ScannedItem> = Vec::new();
-    for &child in &children[ROOT_FRN] {
-        let Some(record) = &records[child] else { continue };
-        if !record.in_use || paths[child].is_some() {
-            continue;
-        }
-        let path = format!("{root_prefix}{}", record.name);
-        paths[child] = Some(path.clone());
-        items.push(ScannedItem {
-            path,
-            kind: if record.is_dir {
-                ItemKind::Directory
-            } else {
-                ItemKind::File
-            },
-            size_bytes: totals[child],
-            protected: false,
-            excluded: false,
-        });
-        queue.push_back(child);
-    }
-
-    let mut total_bytes = 0u64;
-    let mut file_count = 0u64;
-    let mut largest = BinaryHeap::<Reverse<(u64, String)>>::new();
-    let mut by_type: BTreeMap<FileTypeCategory, (u64, u64)> = BTreeMap::new();
-    while let Some(frn) = queue.pop_front() {
-        let Some(record) = &records[frn] else { continue };
-        let Some(path) = paths[frn].clone() else { continue };
-        if !record.is_dir {
-            total_bytes += record.size;
-            file_count += 1;
-            push_largest(&mut largest, record.size, &path);
-            let entry = by_type.entry(classify_extension(&path)).or_insert((0, 0));
-            entry.0 += record.size;
-            entry.1 += 1;
-        }
-        for &child in &children[frn] {
-            if paths[child].is_some() {
-                continue;
-            }
-            let Some(child_record) = &records[child] else { continue };
-            if !child_record.in_use {
-                continue;
-            }
-            let child_path = format!("{path}\\{}", child_record.name);
-            paths[child] = Some(child_path);
-            queue.push_back(child);
-        }
-    }
-
-    let skipped = records
-        .iter()
-        .enumerate()
-        .filter(|(index, record)| {
-            *index != ROOT_FRN
-                && record.as_ref().is_some_and(|r| r.in_use)
-                && paths[*index].is_none()
-        })
-        .count() as u64;
-
-    let largest_items: Vec<ScannedItem> = largest
-        .into_sorted_vec()
-        .into_iter()
-        .map(|Reverse((size_bytes, path))| ScannedItem {
-            path,
-            size_bytes,
-            kind: ItemKind::File,
-            protected: false,
-            excluded: false,
-        })
-        .collect();
-    let mut by_type_usage: Vec<TypeUsage> = by_type
-        .iter()
-        .map(|(category, (bytes, count))| TypeUsage {
-            category: *category,
-            bytes: *bytes,
-            file_count: *count,
-        })
-        .collect();
-    by_type_usage.sort_by(|a, b| {
-        b.bytes
-            .cmp(&a.bytes)
-            .then_with(|| a.category.cmp(&b.category))
-    });
-
-    Some(ScanData {
-        items,
-        largest: largest_items,
-        total_bytes,
-        file_count,
-        skipped,
-        by_type: by_type_usage,
-    })
+#[cfg(test)]
+fn build_scan_data(records: &[Option<RecordInfo>], path: &str) -> Option<ScanData> {
+    build_index(records, Path::new(path), &|| false).unwrap().map(|(data, _)| data)
 }
 
 // ---------- Acesso ao volume (Windows, admin) ----------
@@ -574,7 +474,7 @@ impl Drop for VolumeReader {
 pub fn try_scan_volume(
     root: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<ScanData>, ScanError> {
+) -> Result<Option<(ScanData, DiskIndex)>, ScanError> {
     if !is_volume_root(root) {
         return Ok(None);
     }
@@ -634,11 +534,8 @@ pub fn try_scan_volume(
                 .min(buffer.len())
                 .min(u32::MAX as usize);
             let aligned = (want / record_size) * record_size;
-            if aligned == 0 {
-                break;
-            }
-            if reader.read_at(run_start + done, &mut buffer[..aligned]).is_err() {
-                break;
+            if aligned == 0 || reader.read_at(run_start + done, &mut buffer[..aligned]).is_err() {
+                return Ok(None); // não apresentar uma leitura parcial como volume completo
             }
             for (i, raw) in buffer[..aligned].chunks_exact(record_size).enumerate() {
                 let absolute = stream_offset + done + (i * record_size) as u64;
@@ -651,21 +548,21 @@ pub fn try_scan_volume(
         }
         stream_offset += run_bytes;
     }
-    let root_path = root.to_string_lossy().into_owned();
-    Ok(build_scan_data(&records, &root_path))
+    build_index(&records, root, cancelled)
 }
 
 #[cfg(not(windows))]
 pub fn try_scan_volume(
     _root: &Path,
     _cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<ScanData>, ScanError> {
+) -> Result<Option<(ScanData, DiskIndex)>, ScanError> {
     Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{disk::FileTypeCategory, scan::ItemKind};
     use std::path::PathBuf;
 
     const SECTOR: usize = 512;
@@ -830,6 +727,18 @@ mod tests {
     }
 
     #[test]
+    fn ignores_reparse_points_and_unrepresentable_file_names() {
+        let mut info = std_info(0);
+        info[32..36].copy_from_slice(&0x400u32.to_le_bytes());
+        let mut name = file_name_attr(5, "test", true, 0);
+        let link = record(1, 3, &[resident_attr(0x10, &info), resident_attr(0x30, &name)]);
+        assert!(parse_mft_record(&link, 512).is_none());
+        name[66..68].copy_from_slice(&0xd800u16.to_le_bytes());
+        let invalid = record(1, 3, &[resident_attr(0x30, &name)]);
+        assert!(parse_mft_record(&invalid, 512).is_none());
+    }
+
+    #[test]
     fn parses_fixups_attributes_and_best_namespace() {
         let raw = file_record(10, "doc.txt", 20, 0x01);
         let info = parse_mft_record(&raw, 512).unwrap();
@@ -944,6 +853,12 @@ mod tests {
                 .find(|i| i.path.ends_with(name))
                 .unwrap()
         };
+        let (_, index) = build_index(&records, Path::new(r"C:\"), &|| false).unwrap().unwrap();
+        assert_eq!(index.data(Path::new(r"C:\")).unwrap().skipped, data.skipped);
+        let inside = index.open(Path::new(r"C:\Windows")).unwrap();
+        assert_eq!((inside.total_bytes(), inside.file_count()), (40, 2));
+        assert_eq!(inside.largest().len(), 2);
+        assert!(inside.items().iter().all(|i| i.protected));
         assert_eq!(item("Windows").size_bytes, 40);
         assert_eq!(item("Windows").kind, ItemKind::Directory);
         assert_eq!(item("doc.txt").size_bytes, 20);

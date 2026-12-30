@@ -49,7 +49,9 @@ export const analyzeDisk = async (
   path: string,
   scanId: number,
 ): Promise<DiskReport> =>
-  isDemo ? demo.disk(path) : invoke("analyze_disk", { path, scanId });
+  isDemo ? demo.disk(path) : invoke("analyze_disk", { path, scanId, indexed: true });
+export const openDiskFolder = async (path: string, scanId: number): Promise<DiskReport> =>
+  isDemo ? demo.disk(path, true) : invoke("open_disk_folder", { path, scanId });
 export const cancelDiskScan = async (scanId: number) => {
   if (!isDemo) await invoke("cancel_disk_scan", { scanId });
 };
@@ -121,6 +123,11 @@ export type DeleteReason =
   | "recycleFallbackShellPermanent"
   | "recycleBinItem"
   | "recycleAborted"
+  | "recycleUnavailable"
+  | "recycleWouldDelete"
+  | "recycleNetwork"
+  | "requiresPermanent"
+  | "duplicateTarget"
   | "registryBackupSaved"
   | "registryBackupFailed"
   | "dockerPermanent"
@@ -403,6 +410,15 @@ export type DevArtifactType =
   | "pipCache"
   | "pythonBytecode"
   | "nextCache"
+  | "pythonToolCache"
+  | "angularCache"
+  | "turboCache"
+  | "parcelCache"
+  | "dotnetObj"
+  | "gradleBuild"
+  | "cypressCache"
+  | "electronCache"
+  | "npxCache"
   | "nodeModules"
   | "npmCache"
   | "pnpmStore"
@@ -1024,7 +1040,19 @@ export function removeSchedule(): Promise<ScheduleRemoveResult> {
   return invoke<ScheduleRemoveResult>("remove_schedule");
 }
 
-export function runScheduleNow(): Promise<ScheduleRunResult> {
-  if (isDemo) return demo.runScheduleNow();
-  return invoke<ScheduleRunResult>("run_schedule_now");
+export function sameSchedule(a: ScheduleProfile, b: ScheduleProfile): boolean {
+  return a.enabled === b.enabled && a.frequency === b.frequency && a.weekday === b.weekday &&
+    a.time === b.time && a.deleteMode === b.deleteMode && a.categories.join() === b.categories.join();
+}
+
+export async function runScheduleNow(expected: ScheduleProfile): Promise<ScheduleRunResult> {
+  if (isDemo) {
+    const { profile } = await demo.getScheduleInfo();
+    if (!sameSchedule(profile, expected) ||
+        (profile.deleteMode === "recycle" && profile.categories.includes("recycleBin"))) {
+      return { status: "invalidProfile", report: null };
+    }
+    return demo.runScheduleNow();
+  }
+  return invoke<ScheduleRunResult>("run_schedule_now", { expected });
 }

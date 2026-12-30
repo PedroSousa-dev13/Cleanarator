@@ -1,6 +1,8 @@
 use crate::core::scan::{scan_directory, ScannedItem, ScanError};
 use std::path::Path;
 use crate::core::disk::{self, Capacity, DiskReport, ScanOrigin};
+use std::sync::Mutex;
+use crate::core::delete::DeleteItemResult;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[tauri::command]
@@ -17,6 +19,27 @@ pub fn scan_items(path: String) -> Result<Vec<ScannedItem>, ScanError> {
 /// atrasado só pode interromper a análise com o seu próprio token, nunca uma
 /// análise mais recente iniciada depois.
 static ACTIVE_SCAN_ID: AtomicU64 = AtomicU64::new(0);
+
+// Só se substitui a última fotografia concluída depois de terminar o novo pedido.
+static DISK_INDEX: Mutex<Option<(u64, disk::DiskIndex)>> = Mutex::new(None);
+
+pub fn update_disk_index(results: &[DeleteItemResult]) {
+    if let Ok(mut guard) = DISK_INDEX.lock()
+        && let Some((_, index)) = guard.as_mut()
+    {
+        index.apply_results(results);
+    }
+}
+
+#[tauri::command]
+pub async fn open_disk_folder(path: String, scan_id: u64) -> Result<DiskReport, ScanError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = DISK_INDEX.lock().map_err(|_| ScanError::Io)?;
+        let (id, index) = session.as_ref().ok_or(ScanError::NotFound)?;
+        if *id != scan_id { return Err(ScanError::Cancelled); }
+        index.open(Path::new(&path))
+    }).await.map_err(|_| ScanError::Io)?
+}
 
 fn claim_scan(scan_id: u64) {
     // `fetch_max` garante que uma análise mais recente (token maior) prevalece
@@ -47,11 +70,21 @@ pub fn cancel_disk_scan(scan_id: u64) {
 /// M4.3: agregação por tipo de ficheiro) e guarda um resumo para comparação
 /// (M4.2) — best-effort, nunca falha a análise por não conseguir gravar.
 #[tauri::command]
-pub async fn analyze_disk(path: String, scan_id: u64) -> Result<DiskReport, ScanError> {
+pub async fn analyze_disk(path: String, scan_id: u64, indexed: Option<bool>) -> Result<DiskReport, ScanError> {
     claim_scan(scan_id);
     let root = std::path::PathBuf::from(&path);
     let cache_dir = crate::core::scans::default_cache_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
+        if indexed.unwrap_or(false) {
+            let (report, index) = disk::analyze_indexed(&root, || is_scan_cancelled(scan_id))?;
+            {
+                let mut session = DISK_INDEX.lock().map_err(|_| ScanError::Io)?;
+                if is_scan_cancelled(scan_id) { return Err(ScanError::Cancelled); }
+                *session = Some((scan_id, index));
+            }
+            let _ = crate::core::scans::record_scan(&root.to_string_lossy(), &report);
+            return Ok(report);
+        }
         let (report, origin) = disk::analyze_with_origin(
             &root,
             || is_scan_cancelled(scan_id),

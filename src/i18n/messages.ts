@@ -28,8 +28,8 @@ export const DELETE_STATUS_MESSAGES: Record<DeleteStatus, string> = {
   recycled: "Movido para a Reciclagem.",
   simulated: "Simulado — nada foi alterado.",
   protected: "Caminho protegido do Windows — nunca é apagado.",
-  permissionDenied: "Sem permissão para apagar.",
-  inUse: "Em uso por outro programa.",
+  permissionDenied: "Sem permissão para apagar. Verifica as permissões da pasta.",
+  inUse: "Ficheiro em uso. Fecha a aplicação que o está a usar e tenta novamente.",
   notFound: "Já não existe.",
   failed: "Não foi possível apagar.",
 };
@@ -42,8 +42,13 @@ export const DELETE_REASON_MESSAGES: Record<DeleteReason, string> = {
   recycleFallbackUnavailable:
     "Não foi possível usar a Reciclagem — eliminado permanentemente por fallback explícito.",
   recycleFallbackShellPermanent:
-    "Demasiado grande para a Reciclagem (removido permanentemente pelo Windows) — eliminado permanentemente.",
+    "O Windows removeu o item sem o colocar na Reciclagem.",
   recycleBinItem: "Já estava na Reciclagem — eliminado permanentemente ao esvaziar.",
+  recycleWouldDelete: "O Windows não indicou que ia usar a Reciclagem. A operação foi cancelada e o original foi mantido.",
+  recycleUnavailable: "O Windows não conseguiu reciclar o item. Fecha as aplicações que o estejam a usar e tenta novamente.",
+  recycleNetwork: "A Reciclagem não está disponível nesta unidade de rede. O item foi mantido.",
+  duplicateTarget: "Caminho repetido. Só foi processada a primeira ocorrência.",
+  requiresPermanent: "Este item já está na Reciclagem. Para o remover, escolhe Permanente e confirma.",
   recycleAborted:
     "Envio para a Reciclagem cancelado — o item foi mantido (não foi forçado apagamento permanente).",
   registryBackupSaved:
@@ -346,6 +351,15 @@ export const DEV_ARTIFACT_TYPE_LABELS: Record<DevArtifactType, string> = {
   gradleCache: "Caches de compilação Gradle",
   nugetCache: "Cache HTTP do NuGet",
   nextCache: "Cache de compilação Next.js",
+  pythonToolCache: "Caches de pytest, mypy e Ruff",
+  angularCache: "Cache de compilação Angular",
+  turboCache: "Cache de tarefas do Turborepo",
+  parcelCache: "Cache de compilação Parcel",
+  dotnetObj: "Ficheiros intermédios do .NET (obj)",
+  gradleBuild: "Resultados de compilação Gradle",
+  cypressCache: "Binários do Cypress",
+  electronCache: "Cache de transferências do Electron",
+  npxCache: "Pacotes temporários do npx",
   nodeModules: "node_modules",
   npmCache: "Cache npm",
   pnpmStore: "Armazém pnpm",
@@ -407,7 +421,7 @@ export const DEVELOPER_MESSAGES = {
   removeRoot: (path: string) => `Remover a pasta ${path} da lista`,
   emptyRootTitle: "Nada detetado nesta pasta",
   emptyRootBody:
-    "Nenhum artefacto de build (target, node_modules, caches npm/pnpm/yarn) foi encontrado nesta pasta.",
+    "Não foram encontrados ficheiros de compilação ou caches reconhecidas nesta pasta.",
   rootError: "Não foi possível analisar esta pasta.",
   accessDenied: "Sem permissão para ler esta pasta.",
   summary: (count: number, size: string) =>
@@ -450,7 +464,7 @@ export const DEVELOPER_MESSAGES = {
   dockerEngineTitle: "Motor Docker local",
   toolsTitle: "Pastas conhecidas do teu perfil",
   projectsIntro:
-    "Procura target, node_modules, .next\\cache e __pycache__ nas pastas que escolheres, até oito níveis de profundidade.",
+    "Procura dependências, caches e ficheiros de compilação de projetos Node.js, Python, Rust, .NET, Gradle e Unity nas pastas escolhidas, até oito níveis.",
   dockerIntro:
     "A análise consulta a linha de comandos do Docker. Não precisas de escolher uma pasta.",
   toolsIntro:
@@ -809,8 +823,9 @@ export const DELETE_DIALOG_MESSAGES = {
   adminNote: (count: number) =>
     `${count} ${count === 1 ? "item exige" : "itens exigem"} administrador. Serão executados num único lote com um só aviso do UAC.`,
   simulateNote: "Simulação (dry run): valida a blocklist, lê e mede tudo sem apagar nem escrever nada em disco — nem no registo.",
+  binModeNotice: "A seleção inclui itens que já estão na Reciclagem. Desmarca-os ou escolhe Simular ou Permanente. O modo escolhido aplica-se a toda a seleção.",
   recycleNotice:
-    "Por predefinição os ficheiros vão para a Reciclagem: o espaço só é libertado ao esvaziá-la. Se um volume não tiver lixeira ou a reciclagem falhar, esse item é eliminado permanentemente por fallback explícito, indicado com motivo no relatório.",
+    "O espaço só é libertado quando esvaziares a Reciclagem. Se o Windows recusar a operação, o Cleanarator não tenta eliminar o ficheiro de forma permanente.",
   permanentConfirmLabel:
     "Confirmo que quero eliminar estes itens de forma permanente (sem passar pela Reciclagem).",
   modeLabel: "Modo de remoção",
@@ -874,15 +889,19 @@ export const SCHEDULE_MESSAGES = {
   categoryHint:
     "Apenas categorias seguras. Temporários do Windows e atualizações do Windows exigem administrador e não estão disponíveis na limpeza agendada.",
   modeLabel: "Modo de remoção",
+  binModeError: "Para esvaziar a Reciclagem é preciso escolher Permanente. Essa opção aplica-se a todas as categorias selecionadas.",
   modeRecycle: "Reciclagem (recomendado)",
   modePermanent: "Permanente",
   modeHint:
-    "A simulação não está disponível no agendamento (uma execução agendada tem de ser limpeza real).",
+    "O modo selecionado aplica-se a todas as categorias, em cada execução. A eliminação permanente é irreversível.",
   saveButton: "Guardar agendamento",
   saving: "A guardar…",
   saved: "Agendamento guardado.",
   removed: "Agendamento desativado e tarefa removida.",
   saveError: "Não foi possível guardar o agendamento.",
+  saveBeforeRun: "Guarda as alterações antes de executar a limpeza.",
+  confirmPermanentSchedule: "Cada execução vai apagar definitivamente os itens das categorias escolhidas. Queres ativar esta limpeza?",
+  confirmPermanentRun: "Queres apagar agora e de forma definitiva os itens das categorias guardadas?",
   runNowButton: "Executar agora",
   runningNow: "A executar limpeza agendada…",
   runNowDone: "Execução concluída. Veja o relatório abaixo.",
@@ -913,7 +932,7 @@ export const SCHEDULE_MESSAGES = {
     timedOut: "Tempo esgotado (o processo não foi terminado; o estado pode ser desconhecido)",
     launchFailed: "Não foi possível iniciar o processo",
     workerFailed: "O processo terminou sem relatório válido",
-    invalidProfile: "Perfil inválido",
+    invalidProfile: "O perfil guardado mudou ou é inválido. Revê o agendamento antes de executar.",
   } as Record<string, string>,
   errorCodes: {
     io: "Erro de leitura/escrita ao guardar definições ou relatórios.",
@@ -923,9 +942,20 @@ export const SCHEDULE_MESSAGES = {
   } as Record<string, string>,
 };
 
+export const LIST_MESSAGES = {
+  previous: "Anterior",
+  next: "Seguinte",
+  range: (first: number, last: number, count: number) =>
+    first.toLocaleString("pt-PT") + "–" + last.toLocaleString("pt-PT") + " de " + count.toLocaleString("pt-PT"),
+};
+
 export const DISK_MESSAGES = {
   analyzeDiskButton: (drive: string) => `Analisar disco ${drive}`,
   chooseFolderButton: "Escolher pasta",
+  scannedAt: (time: string) => `Análise de ${time}`,
+  opening: "A abrir pasta…",
+  refresh: "Atualizar análise",
+  snapshotError: "Esta pasta já não está no mapa. Abre uma pasta anterior ou atualiza a análise.",
   reviewCleanupButton: "Rever limpeza",
   cancelButton: "Cancelar",
   analyzingPath: (path: string) => `A analisar ${path}`,
@@ -951,7 +981,7 @@ export const DISK_MESSAGES = {
   backendLabels: {
     walk: "Varrimento por pastas",
     mft: "Varrimento MFT (NTFS, administrador)",
-    cached: "Cache de análise anterior (sem re-varrimento)",
+    cached: "Mapa em memória",
   } as Record<ScanBackend, string>,
   cacheNote: (hits: number, misses: number) =>
     hits > 0
@@ -1105,7 +1135,7 @@ export const SETTINGS_MESSAGES = {
 export const DIAGNOSTICS_MESSAGES = {
   title: "Diagnóstico para suporte",
   description:
-    "Exporta um ZIP com os registos de operações (contagens e motivos, sem caminhos pessoais nos logs nem cópias do registo), a versão do Cleanarator e a build do Windows. Útil para reportar uma falha na beta.",
+    "Exporta um ZIP com os registos de operações (contagens e motivos, sem caminhos pessoais nos logs nem cópias do registo), a versão do Cleanarator e a build do Windows. Útil para identificar a causa de uma falha.",
   logsNote:
     "Os logs ficam em %LOCALAPPDATA%\\Cleanarator\\logs e são rodados a cada 30 dias. No modo Simular não é escrito nenhum log.",
   exportButton: "Exportar diagnóstico…",

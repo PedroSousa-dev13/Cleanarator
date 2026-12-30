@@ -542,12 +542,7 @@ pub fn execute_job_with_exclusions(
     // M1.2: guarda de ascendência — nunca apagar pasta igual/ascendente da
     // InstallLocation de outro programa instalado, mesmo dentro do worker.
     let installed = install_guard::installed_program_locations();
-    let guarded: std::collections::HashSet<String> = job
-        .paths
-        .iter()
-        .filter(|p| install_guard::find_protecting_program(p, &installed).is_some())
-        .cloned()
-        .collect();
+    let guarded = install_guard::guarded_paths(&job.paths, &installed);
     let allowed: Vec<String> = job
         .paths
         .iter()

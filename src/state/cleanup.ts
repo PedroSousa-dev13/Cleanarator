@@ -25,6 +25,7 @@ import {
 } from "../api";
 import { DELETE_DIALOG_MESSAGES } from "../i18n/messages";
 import { useLastOperation, type LastOperation } from "./lastOperation";
+import { useDiskScan } from "./disk";
 import { useSettings } from "./settings";
 
 // ---------- 1) Análise (cache da última varredura por categoria) ----------
@@ -87,6 +88,10 @@ export interface PlanItem extends Omit<CleanItem, "requiresAdmin"> {
  */
 export function isDeletablePlanItem(item: PlanItem): boolean {
   return !item.protected && !item.excluded && item.removal?.code !== "notRemovable";
+}
+
+export function needsPermanentMode(item: PlanItem): boolean {
+  return item.categoryId === "recycleBin" || /(^|[\\/])\$recycle\.bin([\\/]|$)/i.test(item.path);
 }
 
 export type DialogPhase = "confirming" | "deleting" | "done";
@@ -214,7 +219,14 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
           },
     ),
 
-  closeDialog: () =>
+  closeDialog: () => {
+    const { phase, results, mode } = get();
+    const { trail, browse } = useDiskScan.getState();
+    if (phase === "done" && mode !== "simulate" && trail.length && results?.some(
+      ({ status }) => status === "deleted" || status === "recycled" || status === "notFound",
+    )) {
+      void browse(trail);
+    }
     set((state) =>
       state.phase === "deleting"
         ? state
@@ -226,7 +238,8 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
             restorePoint: null,
             largeBatch: false,
           },
-    ),
+    );
+  },
 
   confirm: async () => {
     const { candidates, checked, phase, contextTitle, mode, permanentConfirmed } =
@@ -237,7 +250,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
     const targets = candidates.filter(
       (item) => checked.has(item.path) && isDeletablePlanItem(item),
     );
-    if (targets.length === 0) return;
+    if (targets.length === 0 || (mode === "recycle" && targets.some(needsPermanentMode))) return;
 
     // M0.1: itens "Requer administrador" (só fora de Simulação) são agrupados
     // num ÚNICO job elevado → um único aviso UAC para todo o lote.
@@ -369,10 +382,10 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
         ...dockerBuildResults,
         ...elevated.results,
       ];
-      const deletedCount = results.filter((r) => r.status === "deleted").length;
+      const deletedCount = results.filter((r) => r.status === "deleted" || r.status === "recycled").length;
       useLastOperation
         .getState()
-        .record(buildOperation(contextTitle, targets, results));
+        .record(buildOperation(contextTitle, targets, results), mode === "simulate");
       set({ phase: "done", results, restorePoint: elevated.restorePoint, lastDeletedCount: deletedCount });
     } catch {
       const results = targets.map(({ path }) => ({
@@ -384,7 +397,7 @@ export const useDeletionPlan = create<DeletionPlanState>()((set, get) => ({
       }));
       useLastOperation
         .getState()
-        .record(buildOperation(contextTitle, targets, results));
+        .record(buildOperation(contextTitle, targets, results), mode === "simulate");
       set({ phase: "done", results, lastDeletedCount: 0 });
     } finally {
       unlisten();

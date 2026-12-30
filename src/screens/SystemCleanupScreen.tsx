@@ -1,3 +1,4 @@
+import { ItemPages } from "../components/ItemPages";
 import { isDemo } from "../api";
 import { useCurrentView } from "../state/useCurrentView";
 import { useEffect, useState, useMemo } from "react";
@@ -28,8 +29,11 @@ export function SystemCleanupScreen() {
       ),
     [all, section],
   );
-  const { candidates, checked, dialogOpen, setCandidates, openDialog } =
-    useDeletionPlan();
+  const candidates = useDeletionPlan((s) => s.candidates);
+  const checked = useDeletionPlan((s) => s.checked);
+  const dialogOpen = useDeletionPlan((s) => s.dialogOpen);
+  const setCandidates = useDeletionPlan((s) => s.setCandidates);
+  const openDialog = useDeletionPlan((s) => s.openDialog);
 
   useEffect(
     () =>
@@ -37,6 +41,7 @@ export function SystemCleanupScreen() {
         if (
           previous.dialogOpen &&
           previous.phase === "done" &&
+          previous.mode !== "simulate" &&
           !current.dialogOpen
         )
           void analyze();
@@ -182,7 +187,9 @@ export function SystemCleanupScreen() {
 }
 
 function CategoryCard({ report }: { report: CategoryReport }) {
-  const { setCategoryChecked, candidates, checked } = useDeletionPlan();
+  const setCategoryChecked = useDeletionPlan((s) => s.setCategoryChecked);
+  const candidates = useDeletionPlan((s) => s.candidates);
+  const checked = useDeletionPlan((s) => s.checked);
   const label = SYSTEM_CLEAN_CATEGORY_LABELS[report.id];
   const deletable = report.items.filter((item) => !item.protected && !item.excluded);
   const protectedCount = report.items.filter((item) => item.protected).length;
@@ -237,24 +244,28 @@ function CategoryCard({ report }: { report: CategoryReport }) {
             {path}
           </p>
         ))}
-        <div className="file-list">
-          {report.items.map((item) => (
-            <label key={item.path}>
-              <input
-                type="checkbox"
-                disabled={item.protected || Boolean(item.excluded)}
-                checked={!item.excluded && checked.has(item.path)}
-                onChange={() => toggle(item.path)}
-              />
-              <span className="path">{item.path}</span>
-              <small>
-                {item.excluded
-                  ? SYSTEM_CLEAN_MESSAGES.excludedBadge
-                  : formatSize(item.sizeBytes)}
-              </small>
-            </label>
-          ))}
-        </div>
+        <ItemPages items={report.items}>
+          {(rows) => (
+            <div className="file-list">
+              {rows.map((item) => (
+                <label key={item.path}>
+                  <input
+                    type="checkbox"
+                    disabled={item.protected || Boolean(item.excluded)}
+                    checked={!item.excluded && checked.has(item.path)}
+                    onChange={() => toggle(item.path)}
+                  />
+                  <span className="path">{item.path}</span>
+                  <small>
+                    {item.excluded
+                      ? SYSTEM_CLEAN_MESSAGES.excludedBadge
+                      : formatSize(item.sizeBytes)}
+                  </small>
+                </label>
+              ))}
+            </div>
+          )}
+        </ItemPages>
       </details>
     </div>
   );

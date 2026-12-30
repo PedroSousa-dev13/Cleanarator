@@ -408,7 +408,7 @@ fn strip_quotes(raw: &str) -> &str {
 /// Normaliza segmentos de caminho ou chave de registo (minúsculas, `\` separador,
 /// hives abreviadas HKCU/HKLM). Comparação por componentes — nunca substring.
 pub fn exclusion_components(raw: &str) -> Vec<String> {
-    let mut cleaned = strip_quotes(raw).replace('/', "\\").to_ascii_lowercase();
+    let mut cleaned = strip_quotes(raw).replace('/', "\\").to_lowercase();
     for (full, short) in [
         ("hkey_current_user\\", "hkcu\\"),
         ("hkey_local_machine\\", "hklm\\"),
@@ -473,6 +473,17 @@ impl ExclusionList {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Uma remoção recursiva também afetaria exclusões dentro da pasta escolhida.
+    pub fn protects_path(&self, path: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let target = exclusion_components(path);
+        !target.is_empty() && self.entries.iter().any(|entry| {
+            target.starts_with(entry) || entry.starts_with(&target)
+        })
     }
 
     pub fn is_excluded(&self, path_or_key: &str) -> bool {

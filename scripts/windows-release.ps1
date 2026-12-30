@@ -1,10 +1,15 @@
 $ErrorActionPreference = 'Stop'
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-if ($version -ne $config.version -or ($env:CI_COMMIT_TAG -and $env:CI_COMMIT_TAG -ne "v$version")) {
-    throw 'Versoes de npm, Tauri ou Git incompativeis.'
+$cargoVersion = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if ($version -ne $cargoVersion -or $version -ne $config.version -or ($env:CI_COMMIT_TAG -and $env:CI_COMMIT_TAG -ne "v$version")) {
+    throw 'Versoes de npm, Cargo, Tauri ou Git incompativeis.'
 }
-if ($version -match '^(\d+\.\d+\.\d+)-beta\.(\d+)$' -and $config.bundle.windows.wix.version -ne "$($Matches[1]).$($Matches[2])") {
+if ($version -notmatch '^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$') {
+    throw 'Formato de versao invalido.'
+}
+$wixVersion = "$($Matches[1]).$([int]$Matches[2])"
+if ($config.bundle.windows.wix.version -ne $wixVersion) {
     throw 'Atualiza a versao do MSI em tauri.conf.json.'
 }
 if ($env:CI) {

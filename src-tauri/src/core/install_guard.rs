@@ -53,6 +53,22 @@ pub fn find_protecting_program(
         .map(|(name, _)| name.clone())
 }
 
+/// Indexa uma vez os prefixos protegidos para lotes com milhares de caminhos.
+pub fn guarded_paths(paths: &[String], installed: &[(String, String)]) -> std::collections::HashSet<String> {
+    let mut protected = std::collections::HashSet::new();
+    for (_, location) in installed {
+        let mut parts = normalize_components(location);
+        while !is_root_like(&parts) {
+            protected.insert(parts.clone());
+            parts.pop();
+        }
+    }
+    paths.iter()
+        .filter(|path| protected.contains(&normalize_components(path)))
+        .cloned()
+        .collect()
+}
+
 /// Pares `(nome, install_location)` de todos os programas instalados com
 /// `InstallLocation` legível no registo. Leitura apenas.
 pub fn installed_program_locations() -> Vec<(String, String)> {
@@ -76,6 +92,16 @@ pub fn other_program_locations(own_name: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_guard_matches_component_guard() {
+        let installed = vec![("App".into(), r"C:\Program Files\App".into())];
+        let paths = [r"C:\", r"c:\program files", r"C:/Program Files/App", r"C:\Program Files\App2", r"C:\Program Files\App\log"].map(String::from);
+        let guarded = guarded_paths(&paths, &installed);
+        for path in &paths {
+            assert_eq!(guarded.contains(path), find_protecting_program(path, &installed).is_some());
+        }
+    }
 
     #[test]
     fn ancestor_matching_is_component_wise_not_substring() {

@@ -1,8 +1,10 @@
+import { ItemPages } from "./ItemPages";
 import { isDemo, type DeleteMode } from "../api";
 import { useWorkspace } from "../state/workspace";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   isDeletablePlanItem,
+  needsPermanentMode,
   useDeletionPlan,
   type PlanItem,
 } from "../state/cleanup";
@@ -117,8 +119,8 @@ export function DeleteDialog() {
   );
 
   useEffect(() => {
-    if (dialogOpen && phase === "done") void useWorkspace.getState().capacity();
-  }, [dialogOpen, phase]);
+    if (dialogOpen && phase === "done" && mode !== "simulate") void useWorkspace.getState().capacity();
+  }, [dialogOpen, phase, mode]);
   if (!dialogOpen) return null;
 
   const deletedCount =
@@ -144,6 +146,7 @@ export function DeleteDialog() {
   const uacDeclined =
     results?.some((r) => r.reason === "elevationUacDeclined") ?? false;
   const hasAdminSelected = checkedItems.some((item) => item.requiresAdmin);
+  const blockedBin = mode === "recycle" && checkedItems.some(needsPermanentMode);
   const hasRegistrySelected = checkedItems.some((item) => item.registry);
 
   const summarySuffix =
@@ -205,7 +208,8 @@ export function DeleteDialog() {
 
             {isDemo && <p className="dim">{DELETE_DIALOG_MESSAGES.demoNotice}</p>}
 
-            {!isDemo && mode === "recycle" && (
+            {blockedBin && <p role="alert" className="fail">{DELETE_DIALOG_MESSAGES.binModeNotice}</p>}
+            {!isDemo && !blockedBin && mode === "recycle" && (
               <p className="dim">{DELETE_DIALOG_MESSAGES.recycleNotice}</p>
             )}
             {!isDemo && mode === "simulate" && (
@@ -246,14 +250,18 @@ export function DeleteDialog() {
             {nonDeletable.length > 0 && (
               <section className="dialog-nondeletable">
                 <h4>{DELETE_DIALOG_MESSAGES.nonDeletableTitle}</h4>
-                <ul>
-                  {nonDeletable.map((item) => (
-                    <li key={item.path}>
-                      <span className="path">{item.path}</span>
-                      <span className="dim"> — {nonDeletableReason(item)}</span>
-                    </li>
-                  ))}
-                </ul>
+                <ItemPages items={nonDeletable}>
+                  {(rows) => (
+                    <ul>
+                      {rows.map((item) => (
+                        <li key={item.path}>
+                          <span className="path">{item.path}</span>
+                          <span className="dim"> — {nonDeletableReason(item)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </ItemPages>
               </section>
             )}
 
@@ -271,7 +279,7 @@ export function DeleteDialog() {
                 type="button"
                 className={mode === "permanent" ? "btn danger" : "btn primary"}
                 disabled={
-                  checkedItems.length === 0 ||
+                  checkedItems.length === 0 || blockedBin ||
                   (mode === "permanent" && !permanentConfirmed)
                 }
                 onClick={() => void confirm()}
@@ -343,35 +351,43 @@ export function DeleteDialog() {
             {explainedResults.length > 0 && (
               <section className="dialog-reasons">
                 <h4>{DELETE_DIALOG_MESSAGES.itemReasonsTitle}</h4>
-                <ul>
-                  {explainedResults.map((result) => (
-                    <li key={result.path}>
-                      <span className="path">{result.path}</span>
-                      <span className="dim">
-                        {" "}
-                        — {resultReasonText(result)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <ItemPages items={explainedResults}>
+                  {(rows) => (
+                    <ul>
+                      {rows.map((result) => (
+                        <li key={result.path}>
+                          <span className="path">{result.path}</span>
+                          <span className="dim">
+                            {" "}
+                            — {resultReasonText(result)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </ItemPages>
               </section>
             )}
             {failed > 0 && (
               <section className="dialog-nondeletable">
                 <h4>{DELETE_DIALOG_MESSAGES.reportFailedTitle}</h4>
-                <ul>
-                  {failedResults.map((result) => (
-                    <li key={result.path}>
-                      <span className="path">{result.path}</span>
-                      <span className="fail">
-                        {" "}
-                        —{" "}
-                        {resultReasonText(result) ??
-                          DELETE_STATUS_MESSAGES[result.status]}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <ItemPages items={failedResults}>
+                  {(rows) => (
+                    <ul>
+                      {rows.map((result) => (
+                        <li key={result.path}>
+                          <span className="path">{result.path}</span>
+                          <span className="fail">
+                            {" "}
+                            —{" "}
+                            {resultReasonText(result) ??
+                              DELETE_STATUS_MESSAGES[result.status]}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </ItemPages>
               </section>
             )}
             <div className="dialog-buttons">
@@ -431,11 +447,15 @@ function CategoryGroup({ label, items }: { label: string; items: PlanItem[] }) {
           {label}
         </label>
       </legend>
-      <ul>
-        {items.map((item) => (
-          <ItemRow key={item.path} item={item} />
-        ))}
-      </ul>
+      <ItemPages items={items}>
+        {(rows) => (
+          <ul>
+            {rows.map((item) => (
+              <ItemRow key={item.path} item={item} />
+            ))}
+          </ul>
+        )}
+      </ItemPages>
     </fieldset>
   );
 }

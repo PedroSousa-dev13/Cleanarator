@@ -46,6 +46,7 @@ export function AppCleanupScreen() {
         if (
           previous.dialogOpen &&
           previous.phase === "done" &&
+          previous.mode !== "simulate" &&
           !current.dialogOpen
         )
           void analyze();

@@ -1,7 +1,6 @@
 use crate::core::delete::{self, DeleteItemResult, DeleteMode, DeleteProgress, DeleteReason, DeleteStatus, make_result};
 use crate::core::install_guard;
 use crate::core::{diagnostics, settings};
-use std::collections::HashSet;
 use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
@@ -18,11 +17,7 @@ pub async fn delete_items(
         // InstallLocation de outro programa instalado (ProgramData, Common
         // Files, pastas partilhadas). Aplica-se a qualquer remoção de ficheiros.
         let installed = install_guard::installed_program_locations();
-        let guarded: HashSet<String> = paths
-            .iter()
-            .filter(|p| install_guard::find_protecting_program(p, &installed).is_some())
-            .cloned()
-            .collect();
+        let guarded = install_guard::guarded_paths(&paths, &installed);
         let allowed: Vec<String> = paths
             .iter()
             .filter(|p| !guarded.contains(*p))
@@ -64,6 +59,7 @@ pub async fn delete_items(
         // Gate M0: modo Simulate não escreve absolutamente nada em disco
         // (nem logs .jsonl). Só operações reais geram log de diagnóstico.
         if mode != DeleteMode::Simulate && !results.is_empty() {
+            super::scan::update_disk_index(&results);
             diagnostics::log_operation_best_effort("cleanup", mode, &results, None);
         }
         results

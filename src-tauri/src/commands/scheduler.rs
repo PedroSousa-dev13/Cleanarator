@@ -23,8 +23,8 @@ pub fn remove_schedule() -> ScheduleRemoveResult {
 }
 
 #[tauri::command]
-pub async fn run_schedule_now() -> ScheduleRunResult {
-    tauri::async_runtime::spawn_blocking(scheduler::run_schedule_now)
+pub async fn run_schedule_now(expected: ScheduleProfile) -> ScheduleRunResult {
+    tauri::async_runtime::spawn_blocking(move || scheduler::run_schedule_now(&expected))
         .await
         .unwrap_or(ScheduleRunResult {
             status: scheduler::ScheduleRunStatus::WorkerFailed,

@@ -37,3 +37,6 @@ src-dist/
 .ui-audit/
 
 /installers/
+# Artefactos do runner local do GitLab quando corre na raiz do repositório
+/builds/
+/cache/

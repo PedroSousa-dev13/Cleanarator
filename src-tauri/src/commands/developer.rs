@@ -17,7 +17,7 @@ fn apply_exclusions(roots: &mut [DevRootReport], exclusions: &ExclusionList) {
     }
     for root in roots {
         for artifact in &mut root.artifacts {
-            if exclusions.is_excluded(&artifact.path) {
+            if exclusions.protects_path(&artifact.path) {
                 artifact.removal = DevRemoval::NotRemovable {
                     reason: DevNotRemovableReason::Excluded,
                 };

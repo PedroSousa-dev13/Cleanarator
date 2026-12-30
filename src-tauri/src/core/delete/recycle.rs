@@ -9,9 +9,8 @@
 //   + `FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT` + `FOFX_EARLYFAILURE`
 //   é a API moderna para operações de Shell sem UI: corre em thread STA
 //   dedicada, não abre diálogos modais e devolve `HRESULT` quando falha.
-// - Com `FOFX_EARLYFAILURE`, um item que não cabe na Reciclagem falha antes de
-//   ser apagado (`Unavailable` → fallback explícito com motivo no núcleo), em
-//   vez de ser apagado permanentemente em silêncio pelo shell.
+// - Cada alvo tem um sink. Recusa a remoção sem intenção de reciclar,
+//   recolhe o HRESULT individual e distingue o que o Shell realmente moveu.
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +25,10 @@ pub enum RecycleOutcome {
     ShellPermanent,
     NetworkVolume,
     Unavailable,
+    WouldDelete,
+    InUse,
+    PermissionDenied,
+    NotFound,
 }
 
 pub trait Recycler {
@@ -73,7 +76,8 @@ fn is_network_drive(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let root = path.ancestors().last().unwrap_or(path);
+    let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
     wide.push(0);
     const DRIVE_REMOTE: u32 = 4;
     unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
@@ -97,23 +101,14 @@ impl Drop for ComGuard {
 #[cfg(windows)]
 fn recycle_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
     use windows::Win32::UI::Shell::{
-        FOFX_EARLYFAILURE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_SILENT,
+        FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI, FOF_WANTNUKEWARNING,
     };
-    FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMMKDIR | FOFX_EARLYFAILURE
+    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NO_CONNECTED_ELEMENTS | FOF_NO_UI | FOFX_EARLYFAILURE | FOF_WANTNUKEWARNING
 }
 
 #[cfg(windows)]
 fn recycle_with_windows_shell(target: &Path) -> RecycleOutcome {
-    if is_network_path(target) {
-        return RecycleOutcome::NetworkVolume;
-    }
-    let clean = strip_extended_prefix(target);
-    std::thread::Builder::new()
-        .name("cleanarator-recycle-sta".into())
-        .spawn(move || recycle_on_sta_thread(&clean))
-        .ok()
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or(RecycleOutcome::Unavailable)
+    recycle_batch_with_windows_shell(&[target.to_owned()])[0]
 }
 
 /// Uma única thread STA + um único `IFileOperation` por lote de até
@@ -121,9 +116,7 @@ fn recycle_with_windows_shell(target: &Path) -> RecycleOutcome {
 /// limpezas grandes, preservando `FOFX_EARLYFAILURE` e o resultado por item.
 #[cfg(windows)]
 fn recycle_batch_with_windows_shell(targets: &[PathBuf]) -> Vec<RecycleOutcome> {
-    if targets.len() <= 1 {
-        return targets.iter().map(|t| recycle_with_windows_shell(t)).collect();
-    }
+    if targets.is_empty() { return Vec::new(); }
     let cleaned: Vec<PathBuf> = targets.iter().map(|t| strip_extended_prefix(t)).collect();
     std::thread::Builder::new()
         .name("cleanarator-recycle-sta".into())
@@ -134,142 +127,142 @@ fn recycle_batch_with_windows_shell(targets: &[PathBuf]) -> Vec<RecycleOutcome> 
 }
 
 #[cfg(windows)]
-fn recycle_on_sta_thread(target: &Path) -> RecycleOutcome {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-
-    // SAFETY: thread STA recém-criada e dedicada a esta operação.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if hr.0 < 0 {
-        return RecycleOutcome::Unavailable;
-    }
-    let _guard = ComGuard;
-    recycle_item_with_active_com(target)
-}
-
-/// Recicla um item assumindo que a thread atual já está num apartment STA
-/// inicializado (usado também no fallback de um lote que falhou).
-#[cfg(windows)]
-fn recycle_item_with_active_com(target: &Path) -> RecycleOutcome {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IBindCtx};
+mod callbacks {
+    use super::RecycleOutcome;
+    use std::sync::{Arc, Mutex};
+    use windows::Win32::Foundation::E_ABORT;
     use windows::Win32::UI::Shell::{
-        IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
-        FileOperation,
+        IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+        TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
+    use windows::core::{HRESULT, PCWSTR, Ref, Result};
 
-    let mut wide: Vec<u16> = target.as_os_str().to_string_lossy().encode_utf16().collect();
-    wide.push(0);
+    pub type Outcome = Arc<Mutex<Option<RecycleOutcome>>>;
 
-    // SAFETY: objetos COM criados e libertados dentro deste apartment STA;
-    // ponteiro UTF-16 vivo durante toda a chamada; sinks de progresso nulos.
-    unsafe {
-        let op: IFileOperation = match CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER) {
-            Ok(op) => op,
-            Err(_) => return RecycleOutcome::Unavailable,
-        };
-        if op.SetOperationFlags(recycle_flags()).is_err() {
-            return RecycleOutcome::Unavailable;
+    pub fn from_error(hr: HRESULT) -> RecycleOutcome {
+        match hr.0 as u32 {
+            0x80070020 | 0x80070021 | 0x800704C8 => RecycleOutcome::InUse,
+            0x80070005 => RecycleOutcome::PermissionDenied,
+            0x80070002 | 0x80070003 => RecycleOutcome::NotFound,
+            0x800704C7 | 0x80004004 => RecycleOutcome::Aborted,
+            _ => RecycleOutcome::Unavailable,
         }
-        let item: IShellItem =
-            match SHCreateItemFromParsingName(windows::core::PCWSTR(wide.as_ptr()), None::<&IBindCtx>) {
-                Ok(item) => item,
-                Err(_) => return RecycleOutcome::Unavailable,
-            };
-        if op.DeleteItem(&item, None::<&IFileOperationProgressSink>).is_err() {
-            return RecycleOutcome::Unavailable;
+    }
+
+    #[windows::core::implement(IFileOperationProgressSink)]
+    pub struct Sink(pub Outcome);
+
+    // DeleteItem recebe um sink por posição, mesmo que o caminho se repita.
+    // O HRESULT do lote não identifica os alvos que já chegaram à Reciclagem.
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for Sink_Impl {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                *self.0.lock().unwrap() = Some(RecycleOutcome::WouldDelete);
+                return Err(E_ABORT.into());
+            }
+            Ok(())
         }
-        if op.PerformOperations().is_err() {
-            // `FOFX_EARLYFAILURE` transforma pedidos problemáticos (ex.: não
-            // cabe na lixeira) em erro antes de apagar. Se mesmo assim o alvo
-            // desapareceu, reportamos permanente — nunca `Recycled`.
-            return if !target.exists() {
+
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+            let result = if hr.is_err() {
+                from_error(hr)
+            } else if new.is_some() {
+                RecycleOutcome::Recycled
+            } else if hr.0 == 0 || hr == windows::Win32::UI::Shell::COPYENGINE_S_DONT_PROCESS_CHILDREN {
                 RecycleOutcome::ShellPermanent
             } else {
                 RecycleOutcome::Unavailable
             };
+            self.0.lock().unwrap().get_or_insert(result);
+            Ok(())
         }
-        let aborted = op.GetAnyOperationsAborted().unwrap_or_default();
-        if aborted.0 != 0 {
-            return RecycleOutcome::Aborted;
-        }
-        if !target.exists() {
-            RecycleOutcome::Recycled
-        } else {
-            RecycleOutcome::Unavailable
-        }
+
+        fn StartOperations(&self) -> Result<()> { Ok(()) }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
+        fn ResetTimer(&self) -> Result<()> { Ok(()) }
+        fn PauseTimer(&self) -> Result<()> { Ok(()) }
+        fn ResumeTimer(&self) -> Result<()> { Ok(()) }
     }
 }
 
 #[cfg(windows)]
 fn recycle_batch_on_sta_thread(targets: &[PathBuf]) -> Vec<RecycleOutcome> {
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IBindCtx,
-    };
-    use windows::Win32::UI::Shell::{
-        IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName,
-        FileOperation,
-    };
-
-    let mut outcomes = vec![RecycleOutcome::Unavailable; targets.len()];
-    // SAFETY: thread STA recém-criada e dedicada a este lote.
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if hr.0 < 0 {
-        return outcomes;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: esta thread é exclusiva do lote e todos os objetos morrem antes do guard.
+    if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+        return vec![RecycleOutcome::Unavailable; targets.len()];
     }
     let _guard = ComGuard;
+    recycle_in_apartment(targets, true)
+}
 
-    // SAFETY: objetos COM criados e libertados neste apartment; ponteiros
-    // UTF-16 vivos durante o enfileiramento; sinks de progresso nulos.
+#[cfg(windows)]
+fn recycle_in_apartment(targets: &[PathBuf], retry_unstarted: bool) -> Vec<RecycleOutcome> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IBindCtx};
+    use windows::Win32::UI::Shell::{FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName};
+    use windows::core::HSTRING;
+
+    let mut outcomes = vec![RecycleOutcome::Unavailable; targets.len()];
+    // SAFETY: apartment STA ativo, referências COM e nomes vivos durante cada chamada.
     unsafe {
-        let op: IFileOperation = match CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER) {
-            Ok(op) => op,
-            Err(_) => return outcomes,
+        let Ok(op): windows::core::Result<IFileOperation> = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER) else {
+            return outcomes;
         };
         if op.SetOperationFlags(recycle_flags()).is_err() {
             return outcomes;
         }
-        let mut queued: Vec<usize> = Vec::with_capacity(targets.len());
+        let mut queued = Vec::with_capacity(targets.len());
         for (index, target) in targets.iter().enumerate() {
             if is_network_path(target) {
                 outcomes[index] = RecycleOutcome::NetworkVolume;
                 continue;
             }
-            let mut wide: Vec<u16> = target.as_os_str().to_string_lossy().encode_utf16().collect();
-            wide.push(0);
-            let item: IShellItem = match SHCreateItemFromParsingName(
-                windows::core::PCWSTR(wide.as_ptr()),
-                None::<&IBindCtx>,
-            ) {
+            let name = HSTRING::from(target.as_os_str());
+            let item: IShellItem = match SHCreateItemFromParsingName(&name, None::<&IBindCtx>) {
                 Ok(item) => item,
-                Err(_) => continue,
+                Err(err) => {
+                    outcomes[index] = callbacks::from_error(err.code());
+                    continue;
+                }
             };
-            if op.DeleteItem(&item, None::<&IFileOperationProgressSink>).is_ok() {
-                queued.push(index);
+            let result = callbacks::Outcome::default();
+            let sink: IFileOperationProgressSink = callbacks::Sink(result.clone()).into();
+            match op.DeleteItem(&item, &sink) {
+                Ok(()) => queued.push((index, result)),
+                Err(err) => outcomes[index] = callbacks::from_error(err.code()),
             }
         }
-        if queued.is_empty() {
-            return outcomes;
-        }
-        match op.PerformOperations() {
-            Ok(()) => {
-                let aborted = op.GetAnyOperationsAborted().unwrap_or_default().0 != 0;
-                for index in queued {
-                    outcomes[index] = if aborted {
-                        RecycleOutcome::Aborted
-                    } else if !targets[index].exists() {
-                        RecycleOutcome::Recycled
-                    } else {
-                        RecycleOutcome::Unavailable
-                    };
-                }
-            }
-            Err(_) => {
-                // `FOFX_EARLYFAILURE` abortou o lote (ex.: item grande demais
-                // para a lixeira): classificar cada item na MESMA STA, sem
-                // criar nova thread nem re-inicializar COM.
-                for index in queued {
-                    outcomes[index] = recycle_item_with_active_com(&targets[index]);
-                }
-            }
+        if queued.is_empty() { return outcomes; }
+        let performed = op.PerformOperations();
+        let aborted = op.GetAnyOperationsAborted().is_ok_and(|value| value.as_bool());
+        let failed_item = queued.iter().any(|(_, slot)| {
+            matches!(*slot.lock().unwrap(), Some(RecycleOutcome::Unavailable | RecycleOutcome::InUse | RecycleOutcome::PermissionDenied | RecycleOutcome::NotFound))
+        });
+        let cancelled = performed.as_ref().is_err_and(|e| callbacks::from_error(e.code()) == RecycleOutcome::Aborted)
+            || queued.iter().any(|(_, slot)| *slot.lock().unwrap() == Some(RecycleOutcome::Aborted));
+        for (index, slot) in queued {
+            outcomes[index] = if let Some(result) = *slot.lock().unwrap() {
+                result
+            } else if !cancelled && retry_unstarted && targets.len() > 1 && failed_item
+                && crate::core::scan::plain_metadata(&targets[index]).is_ok()
+            {
+                // A falha de um alvo parou a fila. Só repetimos alvos ainda sem resultado.
+                recycle_in_apartment(&targets[index..=index], false)[0]
+            } else if cancelled || aborted {
+                RecycleOutcome::Aborted
+            } else {
+                RecycleOutcome::Unavailable
+            };
         }
     }
     outcomes
@@ -316,8 +309,23 @@ mod tests {
         assert!(!is_network_path(Path::new(r"C:\Temp\cache.tmp")));
     }
 
-    /// Integração nativa Windows real: envia UM ficheiro sintético de temp_dir
-    /// para a Reciclagem (fica recuperável na lixeira, não é destruído).
+    #[cfg(windows)]
+    #[test]
+    fn predelete_accepts_recycle_and_vetoes_irreversible_shell_request() {
+        use windows::Win32::UI::Shell::{IFileOperationProgressSink, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE};
+        let slot = callbacks::Outcome::default();
+        let sink: IFileOperationProgressSink = callbacks::Sink(slot.clone()).into();
+        // O callback não consulta o objeto. O teste injeta os dois sinais do Shell.
+        unsafe {
+            sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, None::<&IShellItem>).unwrap();
+            assert!(slot.lock().unwrap().is_none());
+            assert!(sink.PreDeleteItem(0x202, None::<&IShellItem>).is_err());
+        }
+        assert_eq!(*slot.lock().unwrap(), Some(RecycleOutcome::WouldDelete));
+    }
+
+    /// O Windows pode recusar a Reciclagem. Neste caso, só é aceitável um
+    /// veto explícito antes da remoção e conteúdo original intacto.
     #[cfg(windows)]
     #[test]
     fn shell_recycles_real_temp_file_into_recycle_bin() {
@@ -335,10 +343,11 @@ mod tests {
 
         let mut recycler = SystemRecycler;
         let outcome = recycler.recycle(&file);
-        assert_eq!(outcome, RecycleOutcome::Recycled, "resultado inesperado: {outcome:?}");
-        assert!(!file.exists(), "ficheiro devia ter saído da pasta original");
-        // O ficheiro sintético de 24 B fica na Reciclagem (recuperável); a
-        // limpeza normal da lixeira do utilizador cobre-o.
+        match outcome {
+            RecycleOutcome::Recycled => assert!(!file.exists()),
+            RecycleOutcome::WouldDelete => assert_eq!(std::fs::read(&file).unwrap(), b"cleanarator recycle test"),
+            other => panic!("resultado inesperado: {other:?}"),
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -367,11 +376,16 @@ mod tests {
         let mut recycler = SystemRecycler;
         let outcomes = recycler.recycle_batch(&targets);
         assert_eq!(outcomes.len(), targets.len());
-        assert!(
-            outcomes.iter().all(|o| *o == RecycleOutcome::Recycled),
-            "resultado inesperado do lote: {outcomes:?}"
-        );
-        assert!(targets.iter().all(|t| !t.exists()));
+        let veto = outcomes.contains(&RecycleOutcome::WouldDelete);
+        for (outcome, file) in outcomes.iter().zip(&targets) {
+            match outcome {
+                RecycleOutcome::Recycled => assert!(!file.exists()),
+                RecycleOutcome::WouldDelete | RecycleOutcome::Aborted if veto => {
+                    assert_eq!(std::fs::read(file).unwrap(), b"cleanarator batch recycle test");
+                }
+                other => panic!("resultado inesperado do lote: {other:?}"),
+            }
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }
