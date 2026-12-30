@@ -7,6 +7,7 @@
 // `from_environment()` (variáveis de ambiente do Windows).
 
 use crate::core::delete::blocklist::Blocklist;
+use crate::core::parallel::map_ordered;
 use crate::core::scan::{scan_directory, ItemKind, ScanError};
 use serde::Serialize;
 use std::fs;
@@ -148,17 +149,24 @@ pub fn analyze_system_clean(
     roots: &SystemCleanRoots,
     blocklist: &Blocklist,
 ) -> Vec<CategoryReport> {
-    vec![
-        analyze_paths(CleanCategoryId::UserTemp, roots.user_temp.iter(), blocklist),
-        analyze_paths(CleanCategoryId::SystemTemp, roots.system_temp.iter(), blocklist),
-        analyze_paths(
+    // WP2.1: as cinco categorias são independentes; medir em paralelo com
+    // ordem fixa (UserTemp, SystemTemp, WindowsUpdateTemp, BrowserCache,
+    // RecycleBin) preserva a ordem do relatório e o contrato da UI.
+    map_ordered(5, |index| match index {
+        0 => analyze_paths(CleanCategoryId::UserTemp, roots.user_temp.iter(), blocklist),
+        1 => analyze_paths(CleanCategoryId::SystemTemp, roots.system_temp.iter(), blocklist),
+        2 => analyze_paths(
             CleanCategoryId::WindowsUpdateTemp,
             roots.windows_update_temp.iter(),
             blocklist,
         ),
-        analyze_paths(CleanCategoryId::BrowserCache, roots.browser_caches.iter(), blocklist),
-        analyze_recycle_bins(&roots.recycle_bins, blocklist),
-    ]
+        3 => analyze_paths(
+            CleanCategoryId::BrowserCache,
+            roots.browser_caches.iter(),
+            blocklist,
+        ),
+        _ => analyze_recycle_bins(&roots.recycle_bins, blocklist),
+    })
 }
 
 /// Categorias cujas raiz são as pastas a varrer diretamente (itens = entradas

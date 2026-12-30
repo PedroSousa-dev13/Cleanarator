@@ -1,15 +1,15 @@
-# Cleanarator · 0.2.0-beta.8
+# Cleanarator · 0.2.0-beta.9
 
 O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco com limpeza direta. A interface está em português de Portugal.
 
-**[Descarregar beta.8 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.8)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
+**[Descarregar beta.9 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.9)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
 
 ## Instalar a beta
 
-Na página da release `v0.2.0-beta.8`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
+Na página da release `v0.2.0-beta.9`, em **Assets**, escolhe **um** destes instaladores (mais o `SHA256SUMS.txt`):
 
-- `Cleanarator_0.2.0-beta.8_x64-setup.exe` (NSIS)
-- `Cleanarator_0.2.0-beta.8_x64_pt-PT.msi` (MSI)
+- `Cleanarator_0.2.0-beta.9_x64-setup.exe` (NSIS)
+- `Cleanarator_0.2.0-beta.9_x64_pt-PT.msi` (MSI)
 
 Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a partir de uma tag protegida, mas **não têm assinatura digital** — o Windows SmartScreen pode mostrar um aviso. Recomenda-se testar primeiro numa máquina virtual.
 
@@ -17,7 +17,7 @@ Os instaladores são compilados nativamente no Windows pela pipeline do GitLab a
 2. Na pasta de transferências, abre o PowerShell e compara o hash com o valor em `SHA256SUMS.txt`:
 
    ```powershell
-   (Get-FileHash .\Cleanarator_0.2.0-beta.8_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\Cleanarator_0.2.0-beta.9_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
    ```
 
 3. Se não coincidir, não executes o instalador. Se coincidir, abre-o e segue o assistente.
@@ -58,7 +58,7 @@ Os valores são estimativas, não uma garantia de espaço recuperável. No Devel
 
 ## Segurança e recuperação
 
-_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M6.1, incluindo limpeza direta no mapa de disco, limpeza por aplicação, agendamento e ponto de restauro opcional) está incluído na beta.8._
+_Nota: tudo o que está descrito nesta secção (Reciclagem/Simular/Permanente, elevação por ação, exclusões, diagnóstico exportável e M1–M6.1, incluindo limpeza direta no mapa de disco, limpeza por aplicação, agendamento e ponto de restauro opcional) está incluído na beta.9._
 
 Na branch atual, o diálogo de confirmação oferece três modos de remoção:
 
@@ -86,7 +86,9 @@ Antes de remover uma chave residual do Registo, o Cleanarator exporta-a para `%L
 
 **Limpeza a partir do mapa de disco:** no **Mapa de pastas** e em **Maiores ficheiros** podes marcar pastas ou ficheiros (pela checkbox da linha ou pelo canto superior direito de cada bloco do treemap; clicar no bloco continua a abrir a pasta) e carregar em **Limpar selecionados (N)…**. Nada começa selecionado e a raiz que estás a analisar nunca é oferecida para remoção. O botão abre o mesmo diálogo de confirmação transversal, agrupado por pasta de origem, com **Reciclagem por predefinição**, **Simular** e **Permanente** (exige checkbox extra). Itens bloqueados pela blocklist ou nas tuas exclusões aparecem desativados no próprio mapa (o Rust marca `protected`/`excluded` em `ScannedItem` com `Blocklist::windows_default()` e `ExclusionList`); após fechar o diálogo, a pasta atual é analisada novamente para refletir o resultado.
 
-**Análise de disco rápida, tipos e comparação (M4.1–M4.3):** o varrimento de topo corre em paralelo por threads e reutiliza uma cache incremental em `%LOCALAPPDATA%\Cleanarator\Scans\Cache` (a UI mostra «Varrimento por pastas» ou «Varrimento MFT (NTFS, administrador)» e quantas pastas vieram da cache). Quando a raiz é a raiz de um volume NTFS e há acesso de administrador, o núcleo lê a `$MFT` em bruto (`\\.\C:`) e reconstrói a árvore por FRN; nos restantes casos recai automaticamente para o varrimento por pastas. A mesma passagem agrega **Tipos de ficheiro** (vídeo, imagens, ISOs, arquivos, dumps de memória, áudio, documentos, código, executáveis, outros). Cada análise guarda um resumo em `%LOCALAPPDATA%\Cleanarator\Scans\<id>.json` (retenção 20 ficheiros / 90 dias) e a vista **Comparar scans** mostra o que cresceu entre dois resumos (pastas e ficheiros, antes/agora/variação). A análise corre em segundo plano: podes mudar de página e voltar sem a cancelar — só o botão **Cancelar** (ou iniciar uma nova análise) interrompe o varrimento em curso.
+**Análise de disco rápida, tipos e comparação (M4.1–M4.3):** o varrimento de topo corre em paralelo por threads e reutiliza uma cache incremental em `%LOCALAPPDATA%\Cleanarator\Scans\Cache` (a UI mostra «Varrimento por pastas», «Varrimento MFT (NTFS, administrador)» ou «Cache de análise anterior (sem re-varrimento)» e quantas pastas vieram da cache). A partir da beta.9 a cache guarda também os resumos das subpastas relevantes: ao abrir uma pasta depois de analisar uma pasta ascendente, o mapa é reconstruído a partir da cache após validar apenas as entradas diretas (mtime + assinatura), sem voltar a percorrer a subárvore; se algo mudou, a pasta é analisada normalmente. Abrir uma pasta a partir da cache não cria um novo resumo em «Comparar scans». Quando a raiz é a raiz de um volume NTFS e há acesso de administrador, o núcleo lê a `$MFT` em bruto (`\\.\C:`) e reconstrói a árvore por FRN; nos restantes casos recai automaticamente para o varrimento por pastas. A mesma passagem agrega **Tipos de ficheiro** (vídeo, imagens, ISOs, arquivos, dumps de memória, áudio, documentos, código, executáveis, outros). Cada análise guarda um resumo em `%LOCALAPPDATA%\Cleanarator\Scans\<id>.json` (retenção 20 ficheiros / 90 dias) e a vista **Comparar scans** mostra o que cresceu entre dois resumos (pastas e ficheiros, antes/agora/variação). A análise corre em segundo plano: podes mudar de página e voltar sem a cancelar — só o botão **Cancelar** (ou iniciar uma nova análise) interrompe o varrimento em curso.
+
+**Análises em paralelo (beta.9):** a limpeza do sistema mede as cinco categorias em paralelo e o Developer mede as caches globais e as raízes de projetos escolhidas em paralelo, com um número limitado de threads e a ordem dos resultados inalterada.
 
 **Limpeza por aplicação (M5.1):** a vista **Limpeza por aplicação** mede as pastas de cache conhecidas de Discord, Microsoft Teams, Slack, Spotify, Steam, Adobe (Media Cache), VS Code (`Cache`, `CachedData`, `logs`) e dos browsers Chrome, Edge, Brave, Chromium e Firefox — estes últimos com mais profundidade (`Cache`, `Code Cache`, `GPUCache` por perfil no Chromium; `cache2` no Firefox). As regras são declarativas e tipadas no núcleo: cada pasta tem um nível de risco («Cache» ou «Revise antes de apagar», para pastas que podem conter dados para além de cache) e a análise só reporta pastas que **existem**, com tamanho e idade. As apps que bloqueiam ficheiros mostram «Fecha a app» e listam os executáveis em execução — o Cleanarator nunca fecha processos. Nada começa selecionado; a confirmação é o diálogo transversal de sempre (Reciclagem por predefinição, Simular ou Permanente com checkbox extra), com as exclusões do Rust a recusarem itens protegidos mesmo na lista confirmada.
 

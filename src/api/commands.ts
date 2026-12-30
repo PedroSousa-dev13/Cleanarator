@@ -8,7 +8,7 @@ export interface Capacity {
   totalBytes: number;
   freeBytes: number;
 }
-export type ScanBackend = "walk" | "mft";
+export type ScanBackend = "walk" | "mft" | "cached";
 
 export type FileTypeCategory =
   | "video"

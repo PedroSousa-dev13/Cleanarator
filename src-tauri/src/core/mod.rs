@@ -11,6 +11,7 @@ pub mod icons;
 pub mod install_guard;
 pub mod inventory;
 pub mod mft;
+pub(crate) mod parallel;
 pub mod processes;
 pub mod report;
 pub mod restore_point;

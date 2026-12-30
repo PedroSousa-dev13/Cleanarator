@@ -1,6 +1,6 @@
 use crate::core::scan::{scan_directory, ScannedItem, ScanError};
 use std::path::Path;
-use crate::core::disk::{self, Capacity, DiskReport};
+use crate::core::disk::{self, Capacity, DiskReport, ScanOrigin};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[tauri::command]
@@ -52,12 +52,16 @@ pub async fn analyze_disk(path: String, scan_id: u64) -> Result<DiskReport, Scan
     let root = std::path::PathBuf::from(&path);
     let cache_dir = crate::core::scans::default_cache_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let report = disk::analyze_with(
+        let (report, origin) = disk::analyze_with_origin(
             &root,
             || is_scan_cancelled(scan_id),
             cache_dir.as_deref(),
         )?;
-        let _ = crate::core::scans::record_scan(&root.to_string_lossy(), &report);
+        // Drill-down 100% servido pela cache ancestral não cria um novo
+        // resumo histórico de comparação (evita poluir `list_disk_scans`).
+        if origin == ScanOrigin::Primary {
+            let _ = crate::core::scans::record_scan(&root.to_string_lossy(), &report);
+        }
         Ok(report)
     })
     .await

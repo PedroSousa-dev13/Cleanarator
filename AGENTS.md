@@ -102,6 +102,19 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
   `compare_exchange` on cancel, so a delayed Cancel cannot abort a newer scan.
   Cancellation returns typed `ScanError::Cancelled` (`"cancelled"` in TS),
   never a generic `Io` error.
+- Analysis performance (WP1/WP2.1, beta.9):
+  - `core/disk.rs` cache v2 (`CachedFolder.children` stores each direct
+    subdirectory's subtree size, accumulated bottom-up by
+    `scan_folder_from_entries` in one explicit-stack pass). `load_folder_cache`
+    looks up the target's own/ancestor cache for an exact `CachedFolder`;
+    `try_cached_drilldown` validates `dir_mtime_ms` + 1-level `entries_signature`
+    from `list_dir` and rebuilds the `DiskReport` directly (`ScanBackend::Cached`,
+    `cache_hits = 1`, `cache_misses = 0`) without `walk_report`; invalid entries
+    fall back to the normal walk. `ScanOrigin::DrillDownCached` skips duplicate
+    `record_scan`.
+  - `core/parallel.rs::map_ordered` provides a bounded pool (`clamp(2, 8)`)
+    preserving input order; used by `system_clean.rs::analyze_system_clean`
+    (5 categories) and `developer.rs::measure_caches` / `analyze_developer_roots`.
 - Uninstaller identity, snapshot & trace (M1/M2):
   - `inventory.rs` normalizes `InstallLocation`/`DisplayIcon` (quotes, `%VAR%`,
     `,0` suffix) into `InstalledProgram.install_location`/`display_icon`.
@@ -172,13 +185,30 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Windows; use --locked in CI
     `requires_admin`. `ManualOnly` artifacts are `DevRemoval::NotRemovable` and
     never auto-removable; Unity `Library` guarded by
     `ProjectSettings/ProjectVersion.txt`. `DevArtifact.last_modified_ms` comes
-    from `scan::tree_stats` (project age shown in UI).
-- Fast disk scan, NTFS MFT, comparison & file types (M4.1/M4.2/M4.3):
+    from `scan::tree_stats` (project age shown in UI). `measure_caches` and
+    `analyze_developer_roots` measure independent rows/roots through
+    `core::parallel::map_ordered` (pool `clamp(2, 8)`, order preserved).
+  - `core/parallel.rs`: shared `map_ordered(count, f)` (`std::thread::scope`,
+    work queue + indexed result slots); reuse it for independent read-only
+    measurements instead of ad-hoc parallel maps. `analyze_system_clean` uses
+    it for the five cleanup categories without changing report order.
+- Fast disk scan, NTFS MFT, comparison & file types (M4.1/M4.2/M4.3, beta.9 WP1):
   - `core/disk.rs`: parallel top-level subtree walk (`std::thread::scope`),
     incremental cache in `%LOCALAPPDATA%\Cleanarator\Scans\Cache` keyed by
     directory mtime + direct entry signature (fresh `plain_metadata` to avoid
     stale Windows directory mtime), `DiskReport { backend, cache_hits,
     cache_misses, by_type }`, `FileTypeCategory` aggregation in the same pass.
+  - Cache format v2 (`CachedFolder.children`) stores full summaries for every
+    direct child of the scanned root plus large descendants
+    (`CACHE_DESCENDANT_MIN_FILES = 500`); top-level summaries are computed
+    bottom-up with an explicit stack. `analyze_with_origin` validates a matching
+    cached folder from the target's own/ancestor cache with one `list_dir` +
+    `dir_mtime` + `entries_signature` check and rebuilds the `DiskReport`
+    directly (`cache_hits = 1`, `cache_misses = 0`) without `walk_report`.
+    On mismatch it falls back to the normal walk (`ScanOrigin::Primary`).
+    `commands/scan.rs::analyze_disk` skips `record_scan` only for
+    `ScanOrigin::DrillDownCached` so cached drill-downs do not pollute
+    `list_disk_scans`/comparisons. Cache version mismatches are ignored.
   - `core/mft.rs`: reads raw `\\.\C:` when root is a volume root and access is
     granted; parses NTFS boot sector, `$MFT` runlist, FILE records with fixups,
     `$STANDARD_INFORMATION`/`$FILE_NAME`/`$DATA`, rebuilds FRN→parent tree and

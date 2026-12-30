@@ -903,6 +903,7 @@ export const DISK_MESSAGES = {
   backendLabels: {
     walk: "Varrimento por pastas",
     mft: "Varrimento MFT (NTFS, administrador)",
+    cached: "Cache de análise anterior (sem re-varrimento)",
   } as Record<ScanBackend, string>,
   cacheNote: (hits: number, misses: number) =>
     hits > 0

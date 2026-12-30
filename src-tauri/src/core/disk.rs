@@ -48,6 +48,16 @@ pub enum ScanBackend {
     #[default]
     Walk,
     Mft,
+    /// Drill-down servido pela cache de uma análise anterior, sem novo varrimento.
+    Cached,
+}
+
+/// Origem do resultado: um drill-down servido inteiramente pela cache de uma
+/// raiz ancestral não deve criar um novo resumo histórico de comparação (M4.2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScanOrigin {
+    Primary,
+    DrillDownCached,
 }
 
 /// Categoria de tipo de ficheiro (M4.3).
@@ -295,31 +305,45 @@ fn push_largest(heap: &mut BinaryHeap<Reverse<(u64, String)>>, size: u64, path: 
     }
 }
 
-struct SubtreeScan {
-    top: ScannedItem,
-    largest: Vec<(u64, String)>,
-    by_type: Vec<TypeUsage>,
-    skipped: u64,
-    file_count: u64,
+struct FolderScanResult {
+    top: CachedFolder,
+    /// Resumos de pastas descendentes suficientemente grandes para
+    /// compensar um drill-down direto (ver `CACHE_DESCENDANT_MIN_FILES`).
+    descendants: Vec<CachedFolder>,
 }
 
-fn scan_folder_from_entries(
-    top_path: &str,
-    entries: &[EntryInfo],
-    cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<SubtreeScan> {
+struct ScanFrame {
+    path_str: String,
+    name: String,
+    dir_mtime_ms: u64,
+    signature: String,
+    pending_dirs: Vec<EntryInfo>,
+    children: Vec<(String, u64)>,
+    total: u64,
+    files: u64,
+    skipped: u64,
+    largest: BinaryHeap<Reverse<(u64, String)>>,
+    by_type: TypeMap,
+    depth: usize,
+}
+
+fn make_scan_frame(
+    path_str: String,
+    name: String,
+    entries: Vec<EntryInfo>,
+    dir_mtime_ms: u64,
+    signature: String,
+    initial_skipped: u64,
+    depth: usize,
+) -> ScanFrame {
+    let mut pending_dirs = Vec::new();
     let mut total = 0u64;
     let mut files = 0u64;
-    let mut skipped = 0u64;
     let mut largest = BinaryHeap::<Reverse<(u64, String)>>::new();
     let mut by_type: TypeMap = BTreeMap::new();
-    let mut stack: Vec<PathBuf> = Vec::new();
     for entry in entries {
-        if cancelled() {
-            return None;
-        }
         if entry.is_dir {
-            stack.push(entry.path.clone());
+            pending_dirs.push(entry);
         } else {
             total += entry.size;
             files += 1;
@@ -327,45 +351,124 @@ fn scan_folder_from_entries(
             add_file_type(&mut by_type, &entry.path_str, entry.size);
         }
     }
-    while let Some(dir) = stack.pop() {
+    ScanFrame {
+        path_str,
+        name,
+        dir_mtime_ms,
+        signature,
+        pending_dirs,
+        children: Vec::new(),
+        total,
+        files,
+        skipped: initial_skipped,
+        largest,
+        by_type,
+        depth,
+    }
+}
+
+/// Percorre a subárvore de `top_path` uma única vez, calculando o resumo de
+/// cada pasta a partir dos filhos (bottom-up). O topo é sempre devolvido; as
+/// pastas descendentes só são retidas quando valem a pena para drill-down.
+fn scan_folder_from_entries(
+    top_path: &str,
+    top_entries: Vec<EntryInfo>,
+    top_dir_mtime_ms: u64,
+    top_signature: String,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<FolderScanResult> {
+    let mut descendants = Vec::new();
+    let top_frame = make_scan_frame(
+        top_path.to_string(),
+        String::new(),
+        top_entries,
+        top_dir_mtime_ms,
+        top_signature,
+        0,
+        0,
+    );
+    let mut stack = vec![top_frame];
+    while !stack.is_empty() {
         if cancelled() {
             return None;
         }
-        let (children, extra_skipped) = list_dir(&dir);
-        skipped += extra_skipped;
-        for entry in children {
-            if entry.is_dir {
-                stack.push(entry.path);
-            } else {
-                total += entry.size;
-                files += 1;
-                push_largest(&mut largest, entry.size, &entry.path_str);
-                add_file_type(&mut by_type, &entry.path_str, entry.size);
+        let next_child = stack
+            .last_mut()
+            .expect("stack checked non-empty")
+            .pending_dirs
+            .pop();
+        if let Some(child) = next_child {
+            let (entries, extra_skipped) = list_dir(&child.path);
+            if cancelled() {
+                return None;
             }
+            let signature = entries_signature(&entries);
+            let depth = stack.len();
+            let frame = make_scan_frame(
+                child.path_str,
+                child.name,
+                entries,
+                child.mtime_ms,
+                signature,
+                extra_skipped,
+                depth,
+            );
+            stack.push(frame);
+            continue;
         }
-    }
-    Some(SubtreeScan {
-        top: ScannedItem {
-            path: top_path.to_string(),
-            kind: ItemKind::Directory,
-            size_bytes: total,
-            protected: false,
-            excluded: false,
-        },
-        largest: largest
+        let frame = stack.pop().expect("stack checked non-empty");
+        let largest = frame
+            .largest
             .into_sorted_vec()
             .into_iter()
             .map(|Reverse((size, path))| (size, path))
-            .collect(),
-        by_type: type_usage(&by_type),
-        skipped,
-        file_count: files,
-    })
+            .collect();
+        let mut children = frame.children;
+        children.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        let folder = CachedFolder {
+            path: frame.path_str,
+            dir_mtime_ms: frame.dir_mtime_ms,
+            signature: frame.signature,
+            size_bytes: frame.total,
+            file_count: frame.files,
+            skipped: frame.skipped,
+            largest,
+            by_type: type_usage(&frame.by_type),
+            children,
+        };
+        if frame.depth == 0 {
+            return Some(FolderScanResult {
+                top: folder,
+                descendants,
+            });
+        }
+        if folder.file_count >= CACHE_DESCENDANT_MIN_FILES {
+            descendants.push(folder.clone());
+        }
+        let parent = stack.last_mut().expect("non-top frame has parent");
+        parent.children.push((frame.name, folder.size_bytes));
+        parent.total += folder.size_bytes;
+        parent.files += folder.file_count;
+        parent.skipped += folder.skipped;
+        for (size, path) in &folder.largest {
+            push_largest(&mut parent.largest, *size, path);
+        }
+        for usage in &folder.by_type {
+            let entry = parent.by_type.entry(usage.category).or_insert((0, 0));
+            entry.0 += usage.bytes;
+            entry.1 += usage.file_count;
+        }
+    }
+    None
 }
 
 // ---------- Cache incremental ----------
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
+/// Pastas descendentes (além dos filhos diretos da raiz, sempre guardados)
+/// só são guardadas na cache quando têm pelo menos estes ficheiros: são as que
+/// compensam abrir sem re-varrer. Pastas pequenas percorrem-se depressa.
+const CACHE_DESCENDANT_MIN_FILES: u64 = 500;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct CachedFolder {
@@ -377,6 +480,9 @@ struct CachedFolder {
     skipped: u64,
     largest: Vec<(u64, String)>,
     by_type: Vec<TypeUsage>,
+    /// Filhos diretos `(nome, tamanho)`: permitem reconstruir `items` num
+    /// drill-down sem voltar a percorrer a subárvore.
+    children: Vec<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -396,31 +502,108 @@ fn fnv_hex(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Normaliza caminhos para chaves de cache (separador `\`, minúsculas, sem
+/// `\` final exceto na raiz do volume).
+fn normalize_cache_key(path: &str) -> String {
+    let mut key = path.replace('/', "\\").to_ascii_lowercase();
+    while key.len() > 3 && key.ends_with('\\') {
+        key.pop();
+    }
+    key
+}
+
 pub fn cache_file_path(cache_dir: &Path, root: &Path) -> PathBuf {
-    let key = fnv_hex(&root.to_string_lossy().replace('/', "\\").to_ascii_lowercase());
+    let key = fnv_hex(&normalize_cache_key(&root.to_string_lossy()));
     cache_dir.join(format!("cache-{key}.json"))
 }
 
-fn load_cache(cache_dir: &Path, root: &Path) -> Option<HashMap<String, CachedFolder>> {
+fn read_cache_file(cache_dir: &Path, root: &Path) -> Option<CacheFile> {
     let path = cache_file_path(cache_dir, root);
     let bytes = fs::read(path).ok()?;
     let parsed: CacheFile = serde_json::from_slice(&bytes).ok()?;
     if parsed.version != CACHE_VERSION {
         return None;
     }
-    if !parsed
-        .root
-        .eq_ignore_ascii_case(&root.to_string_lossy())
-    {
+    if normalize_cache_key(&parsed.root) != normalize_cache_key(&root.to_string_lossy()) {
         return None;
     }
+    Some(parsed)
+}
+
+fn load_cache(cache_dir: &Path, root: &Path) -> Option<HashMap<String, CachedFolder>> {
+    let parsed = read_cache_file(cache_dir, root)?;
     Some(
         parsed
             .folders
             .into_iter()
-            .map(|folder| (folder.path.to_ascii_lowercase(), folder))
+            .map(|folder| (normalize_cache_key(&folder.path), folder))
             .collect(),
     )
+}
+
+/// Procura, nas caches de raízes **ancestrais**, o resumo já medido de `root`
+/// (ex.: abrir `C:\Users\pedri` depois de analisar `C:\`). A validação de
+/// mtime + assinatura das entradas diretas é feita por `analyze_with_origin`
+/// com uma única listagem de `root`.
+fn load_folder_cache(cache_dir: &Path, root: &Path) -> Option<CachedFolder> {
+    let target_key = normalize_cache_key(&root.to_string_lossy());
+    let ancestors = root.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty());
+    for source in std::iter::once(root).chain(ancestors) {
+        let Some(parsed) = read_cache_file(cache_dir, source) else {
+            continue;
+        };
+        if let Some(found) = parsed
+            .folders
+            .into_iter()
+            .find(|folder| normalize_cache_key(&folder.path) == target_key)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn is_child_of_cache_key(folder_key: &str, target_key: &str) -> bool {
+    let prefix = if target_key.ends_with('\\') {
+        target_key.to_string()
+    } else {
+        format!("{target_key}\\")
+    };
+    folder_key.len() > prefix.len() && folder_key.starts_with(&prefix)
+}
+
+/// Resumos de pastas dentro de `root` já medidos numa cache ancestral, para o
+/// caminho lento (`walk_report`) reutilizar os filhos diretos que continuam
+/// válidos e preservar descendentes sob filhos em cache-hit.
+fn load_ancestor_subtree_cache(
+    cache_dir: &Path,
+    root: &Path,
+) -> Option<HashMap<String, CachedFolder>> {
+    let target_key = normalize_cache_key(&root.to_string_lossy());
+    for ancestor in root.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(parsed) = read_cache_file(cache_dir, ancestor) else {
+            continue;
+        };
+        let found: HashMap<String, CachedFolder> = parsed
+            .folders
+            .into_iter()
+            .filter_map(|folder| {
+                let key = normalize_cache_key(&folder.path);
+                if is_child_of_cache_key(&key, &target_key) {
+                    Some((key, folder))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !found.is_empty() {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn save_cache(cache_dir: &Path, root: &Path, folders: Vec<CachedFolder>) {
@@ -484,27 +667,130 @@ pub fn analyze_with(
     cancelled: impl Fn() -> bool + Sync,
     cache_dir: Option<&Path>,
 ) -> Result<DiskReport, ScanError> {
+    analyze_with_origin(root, cancelled, cache_dir).map(|(report, _)| report)
+}
+
+/// Tentativa de drill-down servida pela cache de uma raiz ancestral: valida
+/// apenas `dir_mtime + assinatura` das entradas diretas de `root` (1 nível) e
+/// reconstrói o `DiskReport` sem `walk_report` nem percorrer a subárvore.
+fn try_cached_drilldown(
+    root: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cache_dir: &Path,
+) -> Result<Option<DiskReport>, ScanError> {
+    if cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    let Some(hit) = load_folder_cache(cache_dir, root) else {
+        return Ok(None);
+    };
+    let (entries, _skipped) = list_dir(root);
+    if cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    let dir_mtime = plain_metadata(root)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .map(to_ms)
+        .unwrap_or(0);
+    let signature = entries_signature(&entries);
+    if hit.dir_mtime_ms != dir_mtime || hit.signature != signature {
+        return Ok(None);
+    }
+    let mut items: Vec<ScannedItem> = Vec::new();
+    for entry in entries {
+        if entry.is_dir {
+            continue;
+        }
+        items.push(ScannedItem {
+            path: entry.path_str,
+            kind: ItemKind::File,
+            size_bytes: entry.size,
+            protected: false,
+            excluded: false,
+        });
+    }
+    for (name, size_bytes) in &hit.children {
+        if cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        let child = Path::new(&hit.path).join(name);
+        let Some(path) = child.to_str() else {
+            continue;
+        };
+        items.push(ScannedItem {
+            path: path.to_string(),
+            kind: ItemKind::Directory,
+            size_bytes: *size_bytes,
+            protected: false,
+            excluded: false,
+        });
+    }
+    let largest = hit
+        .largest
+        .iter()
+        .map(|(size_bytes, path)| ScannedItem {
+            path: path.clone(),
+            kind: ItemKind::File,
+            size_bytes: *size_bytes,
+            protected: false,
+            excluded: false,
+        })
+        .collect();
+    let data = ScanData {
+        items,
+        largest,
+        total_bytes: hit.size_bytes,
+        file_count: hit.file_count,
+        skipped: hit.skipped,
+        by_type: hit.by_type.clone(),
+    };
+    Ok(Some(report_from_data(data, ScanBackend::Cached, 1, 0)))
+}
+
+/// Como `analyze_with`, mas indica se o resultado veio da cache de uma raiz
+/// ancestral (drill-down), para não poluir o histórico de comparações.
+pub fn analyze_with_origin(
+    root: &Path,
+    cancelled: impl Fn() -> bool + Sync,
+    cache_dir: Option<&Path>,
+) -> Result<(DiskReport, ScanOrigin), ScanError> {
     if !root.is_absolute() || !plain_metadata(root).map_err(map_scan_error)?.is_dir() {
         return Err(ScanError::InvalidPath);
     }
     if is_volume_root(root) {
         if let Some(data) = crate::core::mft::try_scan_volume(root, &cancelled)? {
-            return Ok(report_from_data(data, ScanBackend::Mft, 0, 0));
+            return Ok((report_from_data(data, ScanBackend::Mft, 0, 0), ScanOrigin::Primary));
         }
     }
-    walk_report(root, &cancelled, cache_dir)
+    if let Some(dir) = cache_dir {
+        if let Some(report) = try_cached_drilldown(root, &cancelled, dir)? {
+            return Ok((report, ScanOrigin::DrillDownCached));
+        }
+    }
+    // Cache da própria raiz; se não existir, aproveita registos de subpastas
+    // gravados quando se analisou uma raiz ancestral (ex.: `C:\`).
+    let cached = match cache_dir {
+        Some(dir) => match load_cache(dir, root) {
+            Some(map) => Some(map),
+            None => load_ancestor_subtree_cache(dir, root),
+        },
+        None => None,
+    };
+    let report = walk_report(root, &cancelled, cache_dir, cached)?;
+    Ok((report, ScanOrigin::Primary))
 }
 
 fn walk_report(
     root: &Path,
     cancelled: &(dyn Fn() -> bool + Sync),
     cache_dir: Option<&Path>,
+    cached: Option<HashMap<String, CachedFolder>>,
 ) -> Result<DiskReport, ScanError> {
     if cancelled() {
         return Err(ScanError::Cancelled);
     }
     let root_entries = list_dir(root).0;
-    let cached = cache_dir.and_then(|dir| load_cache(dir, root));
 
     let mut items: Vec<ScannedItem> = Vec::new();
     let mut total_bytes = 0u64;
@@ -534,7 +820,8 @@ fn walk_report(
 
     let mut hits = 0usize;
     let mut misses = 0usize;
-    let mut cache_folders: Vec<CachedFolder> = Vec::new();
+    let mut new_cache: HashMap<String, CachedFolder> = HashMap::new();
+    let mut hit_prefixes: Vec<String> = Vec::new();
     let mut scan_tasks: Vec<(String, Vec<EntryInfo>, u64, String)> = Vec::new();
 
     for task in dir_tasks {
@@ -549,10 +836,8 @@ fn walk_report(
             .map(to_ms)
             .unwrap_or(0);
         let signature = entries_signature(&entries);
-        if let Some(hit) = cached
-            .as_ref()
-            .and_then(|folders| folders.get(&task.path_str.to_ascii_lowercase()))
-        {
+        let key = normalize_cache_key(&task.path_str);
+        if let Some(hit) = cached.as_ref().and_then(|folders| folders.get(&key)) {
             if hit.dir_mtime_ms == dir_mtime && hit.signature == signature {
                 hits += 1;
                 items.push(ScannedItem {
@@ -573,7 +858,8 @@ fn walk_report(
                     entry.0 += usage.bytes;
                     entry.1 += usage.file_count;
                 }
-                cache_folders.push(hit.clone());
+                new_cache.insert(key.clone(), hit.clone());
+                hit_prefixes.push(key);
                 continue;
             }
         }
@@ -584,7 +870,7 @@ fn walk_report(
     if !scan_tasks.is_empty() {
         let queue: Mutex<VecDeque<(String, Vec<EntryInfo>, u64, String)>> =
             Mutex::new(scan_tasks.into_iter().collect());
-        let results: Mutex<Vec<(String, u64, String, Option<SubtreeScan>)>> = Mutex::new(Vec::new());
+        let results: Mutex<Vec<(String, Option<FolderScanResult>)>> = Mutex::new(Vec::new());
         let aborted = std::sync::atomic::AtomicBool::new(false);
         let worker_count = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -602,12 +888,18 @@ fn walk_report(
                         aborted.store(true, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
-                    let scan = scan_folder_from_entries(&path_str, &entries, cancelled);
+                    let scan = scan_folder_from_entries(
+                        &path_str,
+                        entries,
+                        dir_mtime,
+                        signature,
+                        cancelled,
+                    );
                     if scan.is_none() {
                         aborted.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     if let Ok(mut out) = results.lock() {
-                        out.push((path_str, dir_mtime, signature, scan));
+                        out.push((path_str, scan));
                     }
                 });
             }
@@ -619,7 +911,7 @@ fn walk_report(
                 ScanError::Io
             });
         }
-        for (path_str, dir_mtime, signature, scan) in results.into_inner().unwrap_or_default() {
+        for (path_str, scan) in results.into_inner().unwrap_or_default() {
             let Some(scan) = scan else {
                 return Err(if cancelled() {
                     ScanError::Cancelled
@@ -627,33 +919,55 @@ fn walk_report(
                     ScanError::Io
                 });
             };
-            items.push(scan.top.clone());
-            total_bytes += scan.top.size_bytes;
-            file_count += scan.file_count;
-            skipped += scan.skipped;
-            for (size, path) in &scan.largest {
+            let folder = scan.top;
+            let key = normalize_cache_key(&folder.path);
+            items.push(ScannedItem {
+                path: path_str,
+                kind: ItemKind::Directory,
+                size_bytes: folder.size_bytes,
+                protected: false,
+                excluded: false,
+            });
+            total_bytes += folder.size_bytes;
+            file_count += folder.file_count;
+            skipped += folder.skipped;
+            for (size, path) in &folder.largest {
                 push_largest(&mut largest, *size, path);
             }
-            for usage in &scan.by_type {
+            for usage in &folder.by_type {
                 let entry = by_type.entry(usage.category).or_insert((0, 0));
                 entry.0 += usage.bytes;
                 entry.1 += usage.file_count;
             }
-            cache_folders.push(CachedFolder {
-                path: path_str,
-                dir_mtime_ms: dir_mtime,
-                signature,
-                size_bytes: scan.top.size_bytes,
-                file_count: scan.file_count,
-                skipped: scan.skipped,
-                largest: scan.largest,
-                by_type: scan.by_type,
-            });
+            new_cache.insert(key, folder);
+            for descendant in scan.descendants {
+                let key = normalize_cache_key(&descendant.path);
+                new_cache.insert(key, descendant);
+            }
+        }
+    }
+
+    // Preserva descendentes das subpastas que vieram da cache (hit): o
+    // varrimento não as revisitou, mas continuam válidas para drill-down.
+    if let Some(old) = cached.as_ref() {
+        for prefix in &hit_prefixes {
+            let child_prefix = format!("{prefix}\\");
+            for (key, folder) in old {
+                if key.len() > child_prefix.len() && key.starts_with(&child_prefix) {
+                    new_cache
+                        .entry(key.clone())
+                        .or_insert_with(|| folder.clone());
+                }
+            }
         }
     }
 
     if let Some(dir) = cache_dir {
-        save_cache(dir, root, cache_folders);
+        let mut folders: Vec<CachedFolder> = new_cache.into_values().collect();
+        folders.sort_by(|a, b| {
+            normalize_cache_key(&a.path).cmp(&normalize_cache_key(&b.path))
+        });
+        save_cache(dir, root, folders);
     }
 
     let largest_items: Vec<ScannedItem> = largest
@@ -820,6 +1134,94 @@ mod tests {
     }
 
     #[test]
+    fn subfolder_drilldown_reuses_parent_cache_without_full_walk() {
+        let root = tmp("drill-root");
+        let cache_dir = tmp("drill-cache");
+        let project = root.join("project");
+        let nested = project.join("nested");
+        let deep = project.join("deep");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(project.join("a.bin"), vec![0u8; 12]).unwrap();
+        fs::write(nested.join("b.txt"), vec![0u8; 8]).unwrap();
+        for i in 0..CACHE_DESCENDANT_MIN_FILES {
+            fs::write(deep.join(format!("f-{i:04}.txt")), b"x").unwrap();
+        }
+        // Estabiliza mtimes de pasta no NTFS antes de gravar a cache.
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = analyze_with(&root, || false, Some(&cache_dir)).unwrap();
+        let _ = analyze_with(&root, || false, Some(&cache_dir)).unwrap();
+
+        let (report, origin) =
+            analyze_with_origin(&project, || false, Some(&cache_dir)).unwrap();
+        assert_eq!(origin, ScanOrigin::DrillDownCached);
+        assert_eq!(report.backend, ScanBackend::Cached);
+        assert_eq!(report.cache_hits, 1);
+        assert_eq!(report.cache_misses, 0);
+        assert_eq!(report.total_bytes, 12 + 8 + CACHE_DESCENDANT_MIN_FILES);
+        assert_eq!(report.file_count, 2 + CACHE_DESCENDANT_MIN_FILES);
+        let directory = |name: &str| {
+            report
+                .items
+                .iter()
+                .find(|item| item.kind == ItemKind::Directory && item.path.ends_with(name))
+                .map(|item| item.size_bytes)
+        };
+        assert_eq!(directory("nested"), Some(8));
+        assert_eq!(directory("deep"), Some(CACHE_DESCENDANT_MIN_FILES));
+        assert!(report.items.iter().any(|item| item.kind == ItemKind::File && item.size_bytes == 12));
+        // Descendente grande também foi guardado na cache ancestral: abrir
+        // `deep` diretamente reutiliza o resumo sem varrer os 500 ficheiros.
+        let (deep_report, deep_origin) =
+            analyze_with_origin(&deep, || false, Some(&cache_dir)).unwrap();
+        assert_eq!(deep_origin, ScanOrigin::DrillDownCached);
+        assert_eq!(deep_report.cache_hits, 1);
+        assert_eq!(deep_report.cache_misses, 0);
+        assert_eq!(deep_report.total_bytes, CACHE_DESCENDANT_MIN_FILES);
+        assert_eq!(deep_report.file_count, CACHE_DESCENDANT_MIN_FILES);
+        assert_eq!(deep_report.items.len() as u64, CACHE_DESCENDANT_MIN_FILES);
+        assert_eq!(deep_report.largest.len(), 100);
+        // Cancelamento continua a devolver o erro tipado mesmo com cache válida.
+        assert!(matches!(
+            analyze_with_origin(&project, || true, Some(&cache_dir)),
+            Err(ScanError::Cancelled)
+        ));
+        fs::remove_dir_all(&root).ok();
+        fs::remove_dir_all(&cache_dir).ok();
+    }
+
+    #[test]
+    fn drilldown_cache_invalidates_when_file_inside_subfolder_changes() {
+        let root = tmp("drill-invalidate-root");
+        let cache_dir = tmp("drill-invalidate-cache");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("data.bin");
+        fs::write(&file, vec![0u8; 10]).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = analyze_with(&root, || false, Some(&cache_dir)).unwrap();
+        let _ = analyze_with(&root, || false, Some(&cache_dir)).unwrap();
+
+        let (first, origin) = analyze_with_origin(&sub, || false, Some(&cache_dir)).unwrap();
+        assert_eq!(origin, ScanOrigin::DrillDownCached);
+        assert_eq!(first.total_bytes, 10);
+
+        fs::write(&file, vec![0u8; 40]).unwrap();
+        let handle = fs::File::options().write(true).open(&file).unwrap();
+        handle
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(SystemTime::now() + Duration::from_secs(5)),
+            )
+            .unwrap();
+        let (second, origin) = analyze_with_origin(&sub, || false, Some(&cache_dir)).unwrap();
+        assert_eq!(origin, ScanOrigin::Primary);
+        assert_eq!(second.total_bytes, 40);
+        fs::remove_dir_all(&root).ok();
+        fs::remove_dir_all(&cache_dir).ok();
+    }
+
+    #[test]
     fn volume_root_detection_and_fallback_for_non_volume_paths() {
         assert!(is_volume_root(Path::new(r"C:\")));
         assert!(!is_volume_root(Path::new(r"C:\Users")));
@@ -831,5 +1233,80 @@ mod tests {
         assert_eq!(report.backend, ScanBackend::Walk);
         assert_eq!(report.total_bytes, 3);
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    #[ignore = "benchmark manual de varrimento e drill-down"]
+    fn bench_scan_and_drilldown() {
+        use std::time::Instant;
+
+        // Cenário 1: raiz pequena.
+        let small = tmp("bench-small");
+        for d in 0..5 {
+            let dir = small.join(format!("dir-{d:02}"));
+            fs::create_dir_all(&dir).unwrap();
+            for f in 0..20 {
+                fs::write(dir.join(format!("f-{f:03}.tmp")), b"x").unwrap();
+            }
+        }
+        let scache = tmp("bench-small-cache");
+        std::thread::sleep(Duration::from_millis(150));
+        let t0 = Instant::now();
+        let scold = analyze_with(&small, || false, Some(&scache)).unwrap();
+        let t1 = Instant::now();
+        let _ = analyze_with(&small, || false, Some(&scache)).unwrap();
+        let t2 = Instant::now();
+        let scached = analyze_with(&small, || false, Some(&scache)).unwrap();
+        let t3 = Instant::now();
+        println!(
+            "BENCH small cold={:?} summaries={} | cached={:?} hits={} misses={}",
+            t1 - t0, scold.file_count(), t3 - t2, scached.cache_hits, scached.cache_misses
+        );
+
+        // Cenário 2: ~50 mil ficheiros (10 x 10 x 500).
+        let large = tmp("bench-large");
+        for d in 0..10 {
+            let dir = large.join(format!("top-{d:02}"));
+            for s in 0..10 {
+                let sub = dir.join(format!("sub-{s:02}"));
+                fs::create_dir_all(&sub).unwrap();
+                for f in 0..500 {
+                    fs::write(sub.join(format!("f-{f:03}.tmp")), b"x").unwrap();
+                }
+            }
+        }
+        let lcache = tmp("bench-large-cache");
+        std::thread::sleep(Duration::from_millis(150));
+        let l0 = Instant::now();
+        let lcold = analyze_with(&large, || false, Some(&lcache)).unwrap();
+        let l1 = Instant::now();
+        let _ = analyze_with(&large, || false, Some(&lcache)).unwrap();
+        let l2 = Instant::now();
+        let lcached = analyze_with(&large, || false, Some(&lcache)).unwrap();
+        let l3 = Instant::now();
+        println!(
+            "BENCH large50k cold={:?} summaries={} | cached={:?} hits={} misses={}",
+            l1 - l0, lcold.file_count(), l3 - l2, lcached.cache_hits, lcached.cache_misses
+        );
+
+        // Cenário 3: drill-down em pasta já varrida (5.000 ficheiros em 10 subpastas).
+        let top = large.join("top-00");
+        let d0 = Instant::now();
+        let drill = analyze_with(&top, || false, Some(&lcache)).unwrap();
+        let d1 = Instant::now();
+        let nested = top.join("sub-00");
+        let n0 = Instant::now();
+        let ndrill = analyze_with(&nested, || false, Some(&lcache)).unwrap();
+        let n1 = Instant::now();
+        println!(
+            "BENCH drilldown top5000={:?} hits={} misses={} bytes={} | nested500={:?} hits={} misses={} bytes={}",
+            d1 - d0, drill.cache_hits, drill.cache_misses, drill.total_bytes(),
+            n1 - n0, ndrill.cache_hits, ndrill.cache_misses, ndrill.total_bytes()
+        );
+
+        fs::remove_dir_all(&large).ok();
+        fs::remove_dir_all(&lcache).ok();
+        fs::remove_dir_all(&small).ok();
+        fs::remove_dir_all(&scache).ok();
     }
 }

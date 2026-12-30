@@ -47,7 +47,9 @@ def main():
         '- Ponto de restauro opcional antes de operações grandes e desinstalações em lote (num único UAC, com estado tipado quando a Proteção do Sistema está desativada).\n'
         '- Remoção acelerada em lotes grandes: Reciclagem por lotes com um único `IFileOperation` e remoção Permanente em paralelo, mantendo todas as validações de segurança no Rust.\n'
         '- A análise de disco continua em segundo plano quando mudas de página — só o botão Cancelar (ou uma nova análise) interrompe o varrimento.\n'
-        '- Correções de fiabilidade: cancelamento isolado por token (um «Cancelar» atrasado nunca aborta uma análise nova), erro tipado de cancelamento e correspondência exata de resultados mesmo com caminhos repetidos.\n\n'
+        '- Correções de fiabilidade: cancelamento isolado por token (um «Cancelar» atrasado nunca aborta uma análise nova), erro tipado de cancelamento e correspondência exata de resultados mesmo com caminhos repetidos.\n'
+        '- Abrir pastas depois de uma análise de disco reutiliza a cache da raiz analisada (validação de 1 nível) sem voltar a percorrer a subárvore; drill-downs servidos pela cache não criam resumos novos em Comparar scans.\n'
+        '- Limpeza do sistema e caches/raízes do Developer medidas em paralelo com ordem preservada e número limitado de threads.\n\n'
         'Beta para testes — recomenda-se usar primeiro numa máquina virtual ou com dados de teste.'
     )
     payload = {'tag_name': tag, 'name': f'Cleanarator {tag} · Windows x64',

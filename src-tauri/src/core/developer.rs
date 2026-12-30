@@ -2,6 +2,7 @@
 // têm uma análise separada, limitada a subpastas conhecidas do perfil.
 use crate::core::delete::blocklist::Blocklist;
 use crate::core::docker::DockerReport;
+use crate::core::parallel::map_ordered;
 use crate::core::scan::{ScanError, tree_stats};
 use serde::Serialize;
 use std::fs;
@@ -237,7 +238,10 @@ fn measure_caches(
     cargo: &Path,
     blocklist: &Blocklist,
 ) -> Vec<DevRootReport> {
-    let mut reports = Vec::new();
+    // WP2.1: resolver os caminhos pela ordem da tabela e medir cada cache em
+    // paralelo, preservando a ordem das linhas existentes e o mesmo critério
+    // de omissão (NotFound / base inválida).
+    let mut prepared = Vec::new();
     for location in CACHE_LOCATIONS {
         let Some(base) = resolve_base(location.base, home, local, cargo) else {
             continue;
@@ -253,21 +257,32 @@ fn measure_caches(
         let Some(path) = dir.to_str().map(str::to_owned) else {
             continue;
         };
+        prepared.push((location, dir, path));
+    }
+    map_ordered(prepared.len(), |index| {
+        let (location, dir, path) = &prepared[index];
         let mut report = DevRootReport {
-            path,
+            path: path.clone(),
             artifacts: vec![],
             error: None,
         };
-        match crate::core::scan::plain_metadata(&dir).and_then(|_| fs::read_dir(&dir)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => report.error = Some(map_io_error(&e)),
-            Ok(_) => report
-                .artifacts
-                .push(build_cache_artifact(location, &dir, blocklist)),
+        match crate::core::scan::plain_metadata(dir).and_then(|_| fs::read_dir(dir)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                report.error = Some(map_io_error(&e));
+                Some(report)
+            }
+            Ok(_) => {
+                report
+                    .artifacts
+                    .push(build_cache_artifact(location, dir, blocklist));
+                Some(report)
+            }
         }
-        reports.push(report);
-    }
-    reports
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Profundidade máxima de descida em cada raiz à procura de artefactos.
@@ -287,10 +302,8 @@ const YARN_CACHE_NAME: &str = "cache";
 /// artefacto (FR-09). Nunca apaga nada; uma raiz ilegível regista o motivo
 /// em vez de falhar a operação inteira.
 pub fn analyze_developer_roots(roots: &[String], blocklist: &Blocklist) -> Vec<DevRootReport> {
-    roots
-        .iter()
-        .map(|root| analyze_root(root, blocklist))
-        .collect()
+    // WP2.1: cada raiz escolhida é independente; paralelizar mantendo a ordem.
+    map_ordered(roots.len(), |index| analyze_root(&roots[index], blocklist))
 }
 
 fn analyze_root(root: &str, blocklist: &Blocklist) -> DevRootReport {
