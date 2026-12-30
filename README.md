@@ -2,7 +2,7 @@
 
 O Cleanarator ajuda-te a descobrir o que ocupa espaço no Windows e a escolher o que queres remover. Reúne a desinstalação guiada, a limpeza do sistema, a comparação de caches de desenvolvimento e um mapa interativo do disco com limpeza direta. A interface está em português de Portugal.
 
-**[Descarregar beta.10 para Windows x64 (página da release)](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.10)** · [Todas as releases](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases)
+**[Descarregar beta.10 para Windows x64 (GitHub)](https://github.com/PedroSousa-dev13/Cleanarator/releases/tag/v0.2.0-beta.10)** · [GitLab](https://gitlab.com/pedrosousa-dev13/pessoal/cleanarator/-/releases/v0.2.0-beta.10) · [Todas as releases](https://github.com/PedroSousa-dev13/Cleanarator/releases)
 
 ## Instalar a beta
 
